@@ -4,12 +4,26 @@
 
 # Saker IDE
 
-Saker is a desktop workspace for organizing projects, running AI agents in terminals, and picking up where you left off.
+Saker is a desktop workspace for running AI coding agents without losing track of your projects. It brings folders, Git worktrees, terminals, and agent sessions into a single place, so you can work on several things in parallel and pick up exactly where you left off.
 
-- **Projects and sessions** bring your folders, Git worktrees, and agent terminals into one sidebar.
-- **Saker Brain** stores project decisions and next steps in local files. It also shows how files and imports connect. Move project notes between computers with a `.sakerbrain` export. Agents can read and update the notes when project instructions enable it.
-- **Accounts and usage** let you switch between supported provider accounts and check usage limits where available.
-- **Voice dictation** turns speech into text for the active terminal or text field using your configured model.
+Saker is a fork of Orca, with a local-first focus and its own project memory.
+
+## Highlights
+
+- **Projects and sessions**
+  Organize folders and Git worktrees in one sidebar and launch agent terminals in any of them. Switch between sessions quickly and keep each workspace's context separate.
+
+- **Saker Brain**
+  Project decisions, notes, and next steps live in simple local files inside your workspace. Brain also shows how files and imports connect, so both you and your agents can understand the codebase. Move your notes between computers with a `.sakerbrain` export. Agents read and update the notes only when project instructions enable it.
+
+- **Accounts and usage**
+  Switch between supported provider accounts and check usage limits where available, without leaving the app.
+
+- **Voice dictation**
+  Dictate into the active terminal or text field using your configured speech model.
+
+- **Mobile companion**
+  The repository also contains a mobile client under `mobile/` for working with your Saker sessions on the go.
 
 ## Download for Windows
 
@@ -17,8 +31,8 @@ Open [**Releases → Assets**](https://github.com/FelipeCattoSilva/Saker/release
 
 ## Local data
 
-Saker keeps project notes and workspace data on your computer. Agent providers and integrations may use the network when you use them.
+Saker keeps project notes and workspace data on your computer. Agent providers and integrations may use the network when you use them. Your Saker Brain files stay in your workspace and are only changed by agents when the project instructions allow it.
 
 ## License
 
-Saker is derived from Orca and distributed under the MIT License. See [LICENSE](LICENSE) for the original copyright and license notice.
+Saker is derived from [Orca](https://github.com/stablyai/orca) and distributed under the MIT License. See [LICENSE](LICENSE) for the original copyright and license notice.
