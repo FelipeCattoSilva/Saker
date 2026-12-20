@@ -1,4 +1,4 @@
-import { BrainCircuit, FolderTree, Search, Settings2, UsersRound } from 'lucide-react'
+import { BrainCircuit, FolderTree, Search, Settings2, Smartphone, UsersRound } from 'lucide-react'
 import { Suspense, useRef, useState } from 'react'
 import { useAppStore } from '@/store/index'
 import sakerMark from '../../../../resources/logo.svg'
@@ -12,6 +12,9 @@ import { lazyWithRetry } from './startup/lazy-with-retry'
 
 const SakerBrainDialog = lazyWithRetry(() => import('@/components/sidebar/SakerBrainButton'), {
   reloadKey: 'saker-brain'
+})
+const SakerMobileDialog = lazyWithRetry(() => import('@/components/sidebar/SakerMobileDialog'), {
+  reloadKey: 'saker-mobile'
 })
 
 const SakerAccountMenuItems = lazyWithRetry(() => import('./SakerAccountMenuItems'), {
@@ -29,6 +32,8 @@ export function SakerNavigationRail(): React.JSX.Element {
   const activeView = useAppStore((s) => s.activeView)
   const [brainOpen, setBrainOpen] = useState(false)
   const brainButton = useRef<HTMLButtonElement>(null)
+  const [mobileOpen, setMobileOpen] = useState(false)
+  const mobileButton = useRef<HTMLButtonElement>(null)
   const showingProjects = sidebarOpen && sidebarBody === 'workspaces'
 
   return (
@@ -62,6 +67,20 @@ export function SakerNavigationRail(): React.JSX.Element {
         >
           <BrainCircuit aria-hidden />
           <span>Brain</span>
+        </button>
+      )}
+      {window.api?.sakerMobile && (
+        <button
+          type="button"
+          className="saker-rail-action"
+          ref={mobileButton}
+          aria-label="Saker Mobile"
+          aria-haspopup="dialog"
+          aria-expanded={mobileOpen}
+          onClick={() => setMobileOpen(true)}
+        >
+          <Smartphone aria-hidden />
+          <span>Mobile</span>
         </button>
       )}
       <button
@@ -112,6 +131,22 @@ export function SakerNavigationRail(): React.JSX.Element {
             onClose={() => {
               setBrainOpen(false)
               window.requestAnimationFrame(() => brainButton.current?.focus())
+            }}
+          />
+        </Suspense>
+      )}
+      {mobileOpen && (
+        <Suspense
+          fallback={
+            <span className="sr-only" role="status">
+              Abrindo Saker Mobile…
+            </span>
+          }
+        >
+          <SakerMobileDialog
+            onClose={() => {
+              setMobileOpen(false)
+              window.requestAnimationFrame(() => mobileButton.current?.focus())
             }}
           />
         </Suspense>

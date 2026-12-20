@@ -28,6 +28,7 @@ import {
   registerSakerBrainHandlers,
   setTrustedSakerBrainRendererWebContentsId
 } from '../saker-brain'
+import { registerSakerMobileHandlers } from '../../saker-mobile/saker-mobile-ipc'
 import { registerRateLimitHandlers } from '../rate-limits'
 import { registerRuntimeHandlers } from '../runtime'
 import { registerRuntimeHostHandlers } from './runtime-host-handler-registration'
@@ -173,6 +174,7 @@ export async function registerCoreHandlers(
     registerStatsHandlers(stats)
     registerMemoryHandlers(store)
     registerSakerBrainHandlers(store, lifecycleOptions.brainProfileDirectory)
+    registerSakerMobileHandlers()
     registerNotificationHandlers(store, runtime)
     registerNotebookHandlers(store)
     registerOnboardingHandlers(store)

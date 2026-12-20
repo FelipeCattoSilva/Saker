@@ -10,6 +10,10 @@ Os atalhos desta pasta ajudam a preparar o ambiente, abrir o código e gerar o i
 4. Execute **Gerar Instalador Saker.bat** para compilar os auxiliares Windows, validar tipos e gerar o instalador. O processo para no primeiro erro e não publica nada.
 5. Envie aos amigos somente **dist/saker-windows-setup.exe**. A pasta inteira contém o código para desenvolvimento.
 
+No app aberto, a barra lateral tem o botão **Mobile** (**Saker Mobile**): ele liga o compartilhamento com o celular, mostra o QR code para conectar e permite parar ou gerar um código novo sem precisar do atalho `.bat`. O `.bat` continua disponível como alternativa e usa a pasta `saker-pocket/` do repositório; a janela integrada usa uma pasta de dados própria dentro do perfil do Saker.
+
+Em **Ajustes → Sobre o Saker** também ficam a versão instalada e o fluxo de atualização automática pelas releases públicas do GitHub (`FelipeCattoSilva/Saker`). O instalador novo é baixado e verificado pelo SHA-256; o botão **Reiniciar e instalar** aplica a atualização e abre o Saker de novo.
+
 A primeira instalação e o primeiro build podem demorar e precisam de internet para baixar ferramentas e dependências. Não mova a pasta enquanto um build ou a IDE de desenvolvimento estiver rodando. Depois de mover ou copiar para outro PC, execute novamente o preparador.
 
 ## Ferramentas necessárias
@@ -24,19 +28,20 @@ O preparador usa pnpm **12.14.0** por npx. O projeto fixa a versão do Bun em `c
 ## Onde editar
 
 - `src/renderer/src`: telas, componentes, traduções e estilos.
-- `src/main`: backend Electron, Brain, arquivos e integrações.
+- `src/main`: backend Electron, Brain, Saker Mobile, atualizador do GitHub, arquivos e integrações.
 - `src/preload` e `src/shared`: comunicação e contratos compartilhados.
+- `saker-pocket`: servidor e PWA do Saker Mobile (também empacotado como recurso extra do instalador).
 - `resources`: ícones e recursos do aplicativo.
 - `config/electron-builder.config.cjs`: empacotamento do instalador.
 - `package.json` e `pnpm-lock.yaml`: scripts e dependências.
 
 Os nomes técnicos internos `orca` e `@orca/*` ainda são usados por módulos e comandos compatíveis. Não substitua todos de uma vez: isso pode quebrar imports, autenticação, scripts e builds. A licença original foi preservada em `LICENSE`.
 
-## GitHub privado
+## GitHub e releases
 
-Este projeto está preparado para o repositório privado `FelipeCattoSilva/Saker`. O Git local preserva o código e o histórico das alterações; os instaladores são distribuídos pelas releases.
+O repositório do projeto é `FelipeCattoSilva/Saker`. O Git local preserva o código e o histórico das alterações; os instaladores são distribuídos pelas releases públicas e o próprio Saker instalado busca versões novas por elas.
 
-A pasta de trabalho continua sendo `Desktop\Saker`. Veja [PUBLICAR-NO-GITHUB.md](PUBLICAR-NO-GITHUB.md) para enviar alterações e publicar uma nova versão.
+A pasta de trabalho continua sendo `Desktop\Saker`. Veja [PUBLICAR-NO-GITHUB.md](PUBLICAR-NO-GITHUB.md) para enviar alterações, publicar uma nova versão e entender os requisitos da atualização automática (tag semântica, instalador e `.sha256`).
 
 Os workflows originais foram preservados em `.github/workflows-upstream`, fora da pasta ativa de workflows. Dependências, builds e credenciais locais ficam fora do Git. O Brain e os logins usados pela IDE são dados locais separados; use a exportação do Brain para transportá-lo.
 

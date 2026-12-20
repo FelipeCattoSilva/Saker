@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { sakerBrainApi } from './api/saker-brain-bridge'
+import { sakerMobileApi } from './api/saker-mobile-bridge'
 import { HIDDEN_WINDOW_FRAME_PUMP_STOP_CHANNEL } from '../shared/app-lifecycle/windows/hidden-window-frame-pump'
 import { installHiddenWindowFramePump } from './renderer/hidden-window-frame-pump'
 import type { PreloadApi } from './api-types'
@@ -109,6 +110,7 @@ const telemetryGetConsentStateApi: PreloadApi['telemetryGetConsentState'] = () =
 
 const api = {
   sakerBrain: sakerBrainApi,
+  sakerMobile: sakerMobileApi,
   app: appApi,
   orcaProfiles: orcaProfilesApi,
   platform: platformApi,

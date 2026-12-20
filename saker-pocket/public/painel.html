@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Saker Pocket — Painel</title>
+    <meta
+      name="description"
+      content="Painel do Saker Pocket com o QR code para abrir no celular."
+    />
+    <meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <link rel="icon" type="image/png" href="/icons/favicon.png" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body class="panel-body">
+    <main id="painel-root" class="panel-shell">
+      <div class="panel-card">
+        <div class="panel-qr-placeholder">
+          <span class="spinner"></span>
+          <span>Carregando painel…</span>
+        </div>
+      </div>
+    </main>
+    <script type="module" src="/painel.js"></script>
+  </body>
+</html>

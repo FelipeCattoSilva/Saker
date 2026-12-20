@@ -183,7 +183,18 @@ export const getGeneralCliSearchEntries = createLocalizedCatalog(() => [
 export const getGeneralUpdateSearchEntries = createLocalizedCatalog(() => [
   {
     title: translate('settings.general.about.title', 'About'),
-    keywords: ['saker', 'versão', 'version', 'build', 'instalador']
+    keywords: [
+      'saker',
+      'versão',
+      'version',
+      'build',
+      'instalador',
+      'atualização',
+      'atualizar',
+      'github',
+      'release',
+      'update'
+    ]
   }
 ])
 

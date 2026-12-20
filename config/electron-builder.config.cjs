@@ -135,6 +135,12 @@ const nativeChatVisualsResource = {
   from: 'resources/native-chat-visuals',
   to: 'native-chat-visuals'
 }
+// Saker Mobile runs alongside the desktop app; keep its server and PWA outside app.asar on real disk.
+const sakerMobileResource = {
+  from: 'saker-pocket',
+  to: 'saker-pocket',
+  filter: ['lib/**/*', 'public/**/*']
+}
 // SSH deploy resolves process.resourcesPath/relay; extraResources keeps bundles on real disk.
 const relayExtraResource = {
   from: 'out/relay',
@@ -167,6 +173,7 @@ const commonExtraResources = [
   skillFreshnessResources,
   ...agentBrowserSkillResources,
   nativeChatVisualsResource,
+  sakerMobileResource,
   emojiShortcodeDatasetResource
 ]
 // electron-builder replaces these defaults when `depends` is configured; retain

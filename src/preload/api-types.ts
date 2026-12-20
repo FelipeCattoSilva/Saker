@@ -20,6 +20,7 @@ import type {
 import type { AiVaultApi } from './api/ai-vault/ai-vault-api'
 import type { AppApi, E2EApi, PlatformApi } from './api/app-api'
 import type { SakerBrainApi } from './api/saker-brain-api'
+import type { SakerMobileApi } from './api/saker-mobile-api'
 import type { AutomationsApi } from './api/automations/automation-api'
 import type { BrowserApi } from './api/browser/browser-api'
 import type { CliApi } from './api/cli-install/cli-install-api'
@@ -92,6 +93,7 @@ type Merged<T> = { [K in keyof T]: T[K] }
 
 export type PreloadApi = {
   sakerBrain: SakerBrainApi
+  sakerMobile: SakerMobileApi
   app: AppApi
   orcaProfiles: OrcaProfileApi
   platform: PlatformApi

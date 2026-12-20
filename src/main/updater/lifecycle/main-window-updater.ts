@@ -1,5 +1,7 @@
 import { app, ipcMain } from 'electron'
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
+import { isSakerAppName } from '../../../shared/app-lifecycle/identity/app-identity'
+import { registerSakerUpdaterHandlers } from '../../saker-updates/saker-github-updater'
 import type {
   ReleaseBuildListResult,
   UpdateCheckOptions
@@ -143,6 +145,10 @@ export function scheduleMainWindowAutoUpdaterSetup(
 }
 
 export function registerUpdaterHandlers(_store: Store): void {
+  if (isSakerAppName(app.name)) {
+    registerSakerUpdaterHandlers()
+    return
+  }
   ipcMain.removeHandler('updater:getStatus')
   ipcMain.removeHandler('updater:getVersion')
   ipcMain.removeHandler('updater:check')
