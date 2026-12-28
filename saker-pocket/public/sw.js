@@ -1,4 +1,4 @@
-const CACHE = 'saker-pocket-v5'
+const CACHE = 'saker-pocket-v6'
 const ASSETS = [
   '/',
   '/index.html',

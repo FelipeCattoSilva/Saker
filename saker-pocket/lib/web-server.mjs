@@ -1,81 +1,34 @@
-import { createRequire } from 'node:module'
-import { existsSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { extname, join, normalize, sep } from 'node:path'
-import { timingSafeEqual } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
-import { getLanAddresses, PUBLIC_DIR } from './config.mjs'
+import { createPanelSurface } from './panel-routes.mjs'
+export { generateTerminalQr } from './panel-routes.mjs'
+import { handleStaticRequest, setSecurityHeaders } from './static-files.mjs'
 import { PocketError } from './pocket-error.mjs'
+import {
+  clearCookieHeader,
+  clientRateLimitKey,
+  cookieHeader,
+  createRateLimiter,
+  normalizePublicOrigin,
+  parseCookies,
+  requestOrigin,
+  sameOriginRequest
+} from './http-security.mjs'
 
-const require = createRequire(import.meta.url)
-let qrcode = null
-try {
-  qrcode = require('qrcode')
-} catch {
-  qrcode = null
-}
-
-const CONTENT_TYPES = new Map([
-  ['.html', 'text/html; charset=utf-8'],
-  ['.js', 'text/javascript; charset=utf-8'],
-  ['.css', 'text/css; charset=utf-8'],
-  ['.json', 'application/json; charset=utf-8'],
-  ['.webmanifest', 'application/manifest+json; charset=utf-8'],
-  ['.png', 'image/png'],
-  ['.ico', 'image/x-icon'],
-  ['.svg', 'image/svg+xml'],
-  ['.woff2', 'font/woff2']
+const SESSION_COOKIE = 'saker_session'
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1'])
+const HANDLE_PATTERN = /^[A-Za-z0-9_-]{1,160}$/
+const ROUTE_PERMISSIONS = new Map([
+  ['screen', 'chats:read'],
+  ['transcript', 'chats:read'],
+  ['hide', 'chats:actions'],
+  ['attachments', 'chats:send'],
+  ['message', 'chats:send'],
+  ['interrupt', 'chats:actions'],
+  ['submit', 'chats:send'],
+  ['prompt', 'chats:actions'],
+  ['image', 'chats:send']
 ])
-
-const STATIC_ROUTES = new Map([
-  ['/', { file: 'index.html', cache: 'no-cache' }],
-  ['/index.html', { file: 'index.html', cache: 'no-cache' }],
-  ['/app.js', { file: 'app.js', cache: 'no-cache' }],
-  ['/api.js', { file: 'api.js', cache: 'no-cache' }],
-  ['/markdown.js', { file: 'markdown.js', cache: 'no-cache' }],
-  ['/styles.css', { file: 'styles.css', cache: 'no-cache' }],
-  ['/manifest.webmanifest', { file: 'manifest.webmanifest', cache: 'no-cache' }],
-  ['/sw.js', { file: 'sw.js', cache: 'no-cache' }],
-  ['/painel', { file: 'painel.html', cache: 'no-cache' }],
-  ['/painel.html', { file: 'painel.html', cache: 'no-cache' }],
-  ['/painel.js', { file: 'painel.js', cache: 'no-cache' }],
-  ['/icons/icon-192.png', { file: 'icons/icon-192.png', cache: 'public, max-age=86400' }],
-  ['/icons/icon-512.png', { file: 'icons/icon-512.png', cache: 'public, max-age=86400' }],
-  [
-    '/icons/apple-touch-icon.png',
-    { file: 'icons/apple-touch-icon.png', cache: 'public, max-age=86400' }
-  ],
-  ['/icons/favicon.png', { file: 'icons/favicon.png', cache: 'public, max-age=86400' }],
-  ['/favicon.ico', { file: 'icons/favicon.png', cache: 'public, max-age=86400' }],
-  [
-    '/fonts/Geist-Variable.woff2',
-    { file: 'fonts/Geist-Variable.woff2', cache: 'public, max-age=86400' }
-  ]
-])
-
-const HTML_CSP = [
-  "default-src 'self'",
-  "script-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
-  "font-src 'self'",
-  "connect-src 'self'",
-  "manifest-src 'self'",
-  "worker-src 'self'",
-  "base-uri 'none'",
-  "form-action 'none'",
-  "frame-ancestors 'none'"
-].join('; ')
-
-function setSecurityHeaders(res, isHtml = false) {
-  res.setHeader('X-Content-Type-Options', 'nosniff')
-  res.setHeader('Referrer-Policy', 'no-referrer')
-  res.setHeader('X-Frame-Options', 'DENY')
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()')
-  if (isHtml) {
-    res.setHeader('Content-Security-Policy', HTML_CSP)
-  }
-}
 
 function sendJson(res, status, body) {
   if (res.writableEnded) {
@@ -115,137 +68,142 @@ function sendError(res, error) {
   })
 }
 
-function tokenMatches(expected, provided) {
-  if (typeof expected !== 'string' || typeof provided !== 'string') {
-    return false
-  }
-  const expectedBytes = Buffer.from(expected)
-  const providedBytes = Buffer.from(provided)
-  return (
-    expectedBytes.length === providedBytes.length && timingSafeEqual(expectedBytes, providedBytes)
-  )
-}
-
 async function readJsonBody(req, limit = 131_072) {
+  const contentType = String(req.headers['content-type'] ?? '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase()
+  if (contentType !== 'application/json') {
+    throw new PocketError(415, 'unsupported_media_type', 'Envie os dados como application/json.')
+  }
   let total = 0
   const chunks = []
   for await (const chunk of req) {
     total += chunk.length
     if (total > limit) {
-      throw new PocketError(413, 'body_too_large', 'Mensagem grande demais.')
+      throw new PocketError(413, 'body_too_large', 'Conteúdo grande demais.')
     }
     chunks.push(chunk)
   }
   if (total === 0) {
     return {}
   }
+  let parsed
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
   } catch {
     throw new PocketError(400, 'invalid_json', 'Corpo da requisição inválido.')
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new PocketError(400, 'invalid_json', 'Corpo da requisição inválido.')
+  }
+  return parsed
 }
 
-function readStaticFile(file) {
-  const root = normalize(PUBLIC_DIR)
-  const resolved = normalize(join(root, file))
-  if (resolved !== root && !resolved.startsWith(`${root}${sep}`)) {
-    return null
-  }
-  if (!existsSync(resolved)) {
-    return null
-  }
-  try {
-    return readFileSync(resolved)
-  } catch {
-    return null
-  }
+function decodeSegments(pathname) {
+  return pathname
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => {
+      try {
+        return decodeURIComponent(segment)
+      } catch {
+        throw new PocketError(400, 'bad_request', 'Endereço inválido.')
+      }
+    })
 }
 
 export function createWebServer({
   stateService,
   chatActions,
-  token,
+  security,
   options,
   getTunnel,
   log = () => {},
   startedAt = Date.now()
 }) {
-  const staticCache = new Map()
-  const qrCache = new Map()
+  const rateLimiter = createRateLimiter()
   let actualPort = options.port
-
-  const makeQr = async (text) => {
-    if (!qrcode) {
-      return null
-    }
-    const cached = qrCache.get(text)
-    if (cached) {
-      return cached
-    }
-    const promise = qrcode
-      .toDataURL(text, {
-        errorCorrectionLevel: 'M',
-        margin: 2,
-        width: 560,
-        color: { dark: '#0a0a0aff', light: '#ffffffff' }
-      })
-      .catch(() => null)
-    qrCache.set(text, promise)
-    if (qrCache.size > 8) {
-      const oldest = qrCache.keys().next().value
-      if (oldest !== undefined) {
-        qrCache.delete(oldest)
-      }
-    }
-    return promise
+  if (typeof options.host !== 'string' || !LOOPBACK_HOSTS.has(options.host.trim().toLowerCase())) {
+    throw new Error('O servidor do Saker Mobile só pode escutar em 127.0.0.1.')
   }
 
-  const buildPanelInfo = async () => {
+  const syncTunnelOrigin = async () => {
     const tunnel = getTunnel?.() ?? null
-    const tunnelStatus = tunnel
-      ? tunnel.status
-      : { enabled: false, state: 'disabled', url: null, error: null, attempt: 0 }
-    const publicUrl = tunnelStatus.state === 'running' ? tunnelStatus.url : null
-    const localHost =
-      options.host === '0.0.0.0' || options.host === '::' ? '127.0.0.1' : options.host
-    const localBase = `http://${localHost}:${actualPort}`
-    const lanBases =
-      options.host === '0.0.0.0' || options.host === '::'
-        ? getLanAddresses().map((address) => `http://${address}:${actualPort}`)
-        : []
-    const withToken = (base) => `${base}/#t=${token}`
-    const links = {
-      public: publicUrl ? withToken(publicUrl) : null,
-      lan: lanBases.map(withToken),
-      local: withToken(localBase)
+    const status = tunnel?.status
+    const url = status?.state === 'running' && typeof status.url === 'string' ? status.url : null
+    await security.syncRemoteOrigin(normalizePublicOrigin(url))
+  }
+
+  const panelSurface = createPanelSurface({
+    security,
+    stateService,
+    options,
+    getTunnel,
+    syncTunnelOrigin,
+    getPort: () => actualPort,
+    sendJson,
+    startedAt
+  })
+
+  const enforceRateLimit = async (req, route, limit, windowMs = 60_000, extraKey = null) => {
+    const key = clientRateLimitKey(req, route)
+    if (!rateLimiter.hit(key, limit, windowMs)) {
+      await security.recordEvent('rate_limited', 'blocked', { detail: route })
+      throw new PocketError(
+        429,
+        'rate_limited',
+        'Muitas tentativas. Aguarde um pouco e tente de novo.'
+      )
     }
-    const primaryUrl = links.public ?? links.lan[0] ?? links.local
-    const qrDataUrl = await makeQr(primaryUrl)
-    const state = await stateService.getState({ maxAgeMs: 1200 })
-    return {
-      ok: true,
-      startedAt,
-      links,
-      primaryUrl,
-      qrDataUrl,
-      tunnel: {
-        enabled: tunnelStatus.enabled === true,
-        state: tunnelStatus.state,
-        error: tunnelStatus.error ?? null,
-        attempt: tunnelStatus.attempt ?? 0,
-        url: publicUrl
-      },
-      lanAvailable: links.lan.length > 0,
-      lanAddresses: getLanAddresses(),
-      saker: {
-        connected: state.connected === true,
-        error: state.error ?? null,
-        sessionCount: state.sessionCount ?? 0,
-        projectCount: state.projectCount ?? 0
-      },
-      localPanelUrl: `${localBase}/painel#t=${token}`
+    if (extraKey && !rateLimiter.hit(`${route}:${extraKey}`, limit, windowMs)) {
+      await security.recordEvent('rate_limited', 'blocked', { detail: route })
+      throw new PocketError(
+        429,
+        'rate_limited',
+        'Muitas tentativas. Aguarde um pouco e tente de novo.'
+      )
     }
+  }
+
+  const enforceSameOrigin = (req, { requireCustomHeader = true } = {}) => {
+    if (!sameOriginRequest(req, { requireCustomHeader })) {
+      throw new PocketError(403, 'invalid_origin', 'Origem da requisição não permitida.')
+    }
+  }
+
+  const requireRemoteSession = async (req, permission = null) => {
+    if (!sameOriginRequest(req, { requireCustomHeader: false })) {
+      throw new PocketError(403, 'invalid_origin', 'Origem da requisição não permitida.')
+    }
+    const origin = requestOrigin(req)
+    if (!origin) {
+      throw new PocketError(400, 'bad_request', 'Endereço da requisição inválido.')
+    }
+    const cookies = parseCookies(req.headers.cookie)
+    const token = cookies.get(SESSION_COOKIE)
+    const authenticated = token ? await security.authenticateSession(token, origin) : null
+    if (!authenticated) {
+      throw new PocketError(
+        401,
+        'session_required',
+        'Pareie este dispositivo ou reconecte sua sessão.'
+      )
+    }
+    if (permission && !authenticated.permissions.includes(permission)) {
+      const device = authenticated.device
+      await security.recordEvent('permission_denied', 'failure', {
+        deviceId: device?.id ?? null,
+        deviceName: device?.name ?? null,
+        detail: permission
+      })
+      throw new PocketError(
+        403,
+        'permission_denied',
+        'Este dispositivo não tem permissão para essa ação.'
+      )
+    }
+    return authenticated
   }
 
   const handleRequest = async (req, res) => {
@@ -260,41 +218,11 @@ export function createWebServer({
     const pathname = parsed.pathname
 
     if (method === 'GET' && pathname === '/api/health') {
-      sendJson(res, 200, { ok: true, app: 'Saker Pocket', time: Date.now() })
+      sendJson(res, 200, { ok: true })
       return
     }
 
-    const staticEntry = STATIC_ROUTES.get(pathname)
-    if (staticEntry && (method === 'GET' || method === 'HEAD')) {
-      const isHtml = staticEntry.file.endsWith('.html')
-      res.setHeader(
-        'Content-Type',
-        CONTENT_TYPES.get(extname(staticEntry.file)) ?? 'application/octet-stream'
-      )
-      res.setHeader('Cache-Control', staticEntry.cache)
-      setSecurityHeaders(res, isHtml)
-      if (method === 'HEAD') {
-        res.statusCode = 200
-        res.end()
-        return
-      }
-      let body = staticCache.get(staticEntry.file)
-      if (!body) {
-        body = readStaticFile(staticEntry.file)
-        if (body) {
-          staticCache.set(staticEntry.file, body)
-        }
-      }
-      if (!body) {
-        sendJson(res, 404, {
-          ok: false,
-          error: { code: 'not_found', message: 'Arquivo não encontrado.' }
-        })
-        return
-      }
-      res.statusCode = 200
-      res.setHeader('Content-Length', body.length)
-      res.end(body)
+    if (handleStaticRequest({ req, res, pathname, method, sendJson })) {
       return
     }
 
@@ -306,43 +234,237 @@ export function createWebServer({
       return
     }
 
-    const authHeader = req.headers.authorization ?? ''
-    const authMatch = /^Bearer\s+(.+)$/i.exec(authHeader)
-    if (!tokenMatches(token, authMatch?.[1]?.trim() ?? '')) {
-      throw new PocketError(401, 'unauthorized', 'Código de acesso inválido ou expirado.')
+    await syncTunnelOrigin()
+    const segments = decodeSegments(pathname)
+    const origin = requestOrigin(req)
+    if (!origin) {
+      throw new PocketError(400, 'bad_request', 'Endereço da requisição inválido.')
     }
 
-    const segments = pathname
-      .split('/')
-      .filter(Boolean)
-      .map((segment) => {
-        try {
-          return decodeURIComponent(segment)
-        } catch {
-          throw new PocketError(400, 'bad_request', 'Endereço inválido.')
+    if (segments[1] === 'painel' || pathname === '/api/painel-info') {
+      return await panelSurface.handlePanelRequest({
+        req,
+        res,
+        method,
+        pathname,
+        segments,
+        body: () => readJsonBody(req)
+      })
+    }
+
+    if (method === 'POST') {
+      enforceSameOrigin(req, { requireCustomHeader: true })
+    } else if (!sameOriginRequest(req, { requireCustomHeader: false })) {
+      throw new PocketError(403, 'invalid_origin', 'Origem da requisição não permitida.')
+    }
+
+    if (
+      segments[1] === 'pair' &&
+      segments[2] === 'start' &&
+      segments.length === 3 &&
+      method === 'POST'
+    ) {
+      await enforceRateLimit(req, 'pair-start', 20)
+      const body = await readJsonBody(req)
+      try {
+        const result = await security.requestPairing({
+          invite: body.invite,
+          publicKeyJwk: body.publicKeyJwk,
+          deviceName: body.deviceName,
+          origin
+        })
+        sendJson(res, 200, { ok: true, ...result })
+      } catch (error) {
+        await security.recordEvent('pairing_request', 'failure', {
+          detail: error instanceof PocketError ? error.code : 'failed'
+        })
+        throw error
+      }
+      return
+    }
+
+    if (
+      segments[1] === 'pair' &&
+      segments[2] === 'status' &&
+      segments.length === 3 &&
+      method === 'POST'
+    ) {
+      await enforceRateLimit(req, 'pair-status', 120)
+      const body = await readJsonBody(req)
+      const result = await security.getPairingStatus({
+        requestId: body.requestId,
+        pollSecret: body.pollSecret,
+        origin
+      })
+      sendJson(res, 200, { ok: true, ...result })
+      return
+    }
+
+    if (
+      segments[1] === 'pair' &&
+      segments[2] === 'cancel' &&
+      segments.length === 3 &&
+      method === 'POST'
+    ) {
+      await enforceRateLimit(req, 'pair-cancel', 60)
+      const body = await readJsonBody(req)
+      const result = await security.cancelPairing({
+        requestId: body.requestId,
+        pollSecret: body.pollSecret,
+        origin
+      })
+      sendJson(res, 200, { ok: true, ...result })
+      return
+    }
+
+    if (
+      segments[1] === 'auth' &&
+      segments[2] === 'challenge' &&
+      segments.length === 3 &&
+      method === 'POST'
+    ) {
+      await enforceRateLimit(req, 'auth-challenge', 60)
+      const body = await readJsonBody(req)
+      const result = await security.createAuthChallenge({
+        deviceId: body.deviceId,
+        origin
+      })
+      sendJson(res, 200, { ok: true, ...result })
+      return
+    }
+
+    if (
+      segments[1] === 'auth' &&
+      segments[2] === 'verify' &&
+      segments.length === 3 &&
+      method === 'POST'
+    ) {
+      await enforceRateLimit(req, 'auth-verify', 20)
+      const body = await readJsonBody(req)
+      if (typeof body.deviceId === 'string') {
+        await enforceRateLimit(req, 'auth-verify-device', 15, 60_000, body.deviceId)
+      }
+      const result = await security.verifyAuth({
+        challengeId: body.challengeId,
+        deviceId: body.deviceId,
+        signature: body.signature,
+        origin
+      })
+      const maxAge = Math.max(1, Math.floor((result.session.expiresAt - Date.now()) / 1000))
+      res.setHeader('Set-Cookie', cookieHeader(req, SESSION_COOKIE, result.sessionToken, maxAge))
+      sendJson(res, 200, {
+        ok: true,
+        device: result.device,
+        permissions: result.permissions,
+        session: {
+          ...result.session,
+          absoluteTtlMs: security.sessionTtlMs,
+          idleTtlMs: security.sessionIdleTtlMs
         }
       })
+      return
+    }
+
+    if (
+      segments[1] === 'auth' &&
+      segments[2] === 'session' &&
+      segments.length === 3 &&
+      method === 'GET'
+    ) {
+      const authenticated = await requireRemoteSession(req)
+      sendJson(res, 200, {
+        ok: true,
+        device: authenticated.device,
+        permissions: authenticated.permissions,
+        session: {
+          id: authenticated.session.id,
+          createdAt: authenticated.session.createdAt,
+          lastSeenAt: authenticated.session.lastSeenAt,
+          expiresAt: authenticated.session.expiresAt,
+          idleExpiresAt: authenticated.session.idleExpiresAt,
+          absoluteTtlMs: security.sessionTtlMs,
+          idleTtlMs: security.sessionIdleTtlMs
+        }
+      })
+      return
+    }
+
+    if (
+      segments[1] === 'auth' &&
+      segments[2] === 'refresh' &&
+      segments.length === 3 &&
+      method === 'POST'
+    ) {
+      await requireRemoteSession(req)
+      const token = parseCookies(req.headers.cookie).get(SESSION_COOKIE)
+      const rotated = await security.rotateSession(token, origin)
+      const maxAge = Math.max(1, Math.floor((rotated.session.expiresAt - Date.now()) / 1000))
+      res.setHeader('Set-Cookie', cookieHeader(req, SESSION_COOKIE, rotated.sessionToken, maxAge))
+      sendJson(res, 200, {
+        ok: true,
+        device: rotated.device,
+        permissions: rotated.permissions,
+        session: {
+          ...rotated.session,
+          absoluteTtlMs: security.sessionTtlMs,
+          idleTtlMs: security.sessionIdleTtlMs
+        }
+      })
+      return
+    }
+
+    if (
+      segments[1] === 'auth' &&
+      segments[2] === 'logout' &&
+      segments.length === 3 &&
+      method === 'POST'
+    ) {
+      await requireRemoteSession(req)
+      const token = parseCookies(req.headers.cookie).get(SESSION_COOKIE)
+      await security.revokeSession(token)
+      res.setHeader('Set-Cookie', clearCookieHeader(req, SESSION_COOKIE))
+      sendJson(res, 200, { ok: true })
+      return
+    }
 
     if (segments[1] === 'state' && segments.length === 2 && method === 'GET') {
+      await requireRemoteSession(req, 'chats:read')
       const state = await stateService.getState({ maxAgeMs: 700 })
       sendJson(res, 200, { ok: true, ...state, serverTime: Date.now() })
       return
     }
 
-    if (segments[1] === 'painel-info' && segments.length === 2 && method === 'GET') {
-      sendJson(res, 200, await buildPanelInfo())
-      return
-    }
-
     if (segments[1] === 'chats' && segments[2] && segments[3]) {
       const handle = segments[2]
+      if (!HANDLE_PATTERN.test(handle)) {
+        throw new PocketError(400, 'invalid_handle', 'Identificador de chat inválido.')
+      }
       const action = segments[3]
+      const transcriptHide = action === 'transcript' && segments[4] === 'hide'
+      const requiredPermission = transcriptHide
+        ? ROUTE_PERMISSIONS.get('hide')
+        : ROUTE_PERMISSIONS.get(action)
+      if (!requiredPermission) {
+        throw new PocketError(404, 'not_found', 'Rota não encontrada.')
+      }
+      const routeShapeOk =
+        ((action === 'screen' || action === 'transcript') && segments.length === 4) ||
+        (transcriptHide && segments.length === 5) ||
+        (action !== 'screen' &&
+          action !== 'transcript' &&
+          action !== 'transcriptHide' &&
+          segments.length === 4)
+      if (!routeShapeOk) {
+        throw new PocketError(404, 'not_found', 'Rota não encontrada.')
+      }
       if (action === 'screen' && segments.length === 4 && method === 'GET') {
+        await requireRemoteSession(req, requiredPermission)
         const screen = await stateService.getScreen(handle)
         sendJson(res, 200, { ok: true, screen })
         return
       }
       if (action === 'transcript' && segments.length === 4 && method === 'GET') {
+        await requireRemoteSession(req, requiredPermission)
         const rawLimit = parsed.searchParams.get('limit')
         let limit = 40
         if (rawLimit !== null) {
@@ -368,48 +490,51 @@ export function createWebServer({
         sendJson(res, 200, { ok: true, transcript })
         return
       }
-      if (
-        action === 'transcript' &&
-        segments.length === 5 &&
-        segments[4] === 'hide' &&
-        method === 'POST'
-      ) {
+      if (transcriptHide && method === 'POST') {
+        await requireRemoteSession(req, requiredPermission)
         const body = await readJsonBody(req)
         const result = stateService.hideTranscriptMessage(handle, body?.messageId)
         sendJson(res, 200, { ok: true, hidden: result })
         return
       }
-      if (action === 'attachments' && segments.length === 4 && method === 'POST') {
+      const actionMethod = method === 'POST' && segments.length === 4
+      if (action === 'attachments' && actionMethod) {
+        await requireRemoteSession(req, requiredPermission)
         const body = await readJsonBody(req)
         const result = await chatActions.syncPendingAttachments(handle, body?.attachmentIds)
         sendJson(res, 200, { ok: true, attachments: result })
         return
       }
-      if (action === 'message' && segments.length === 4 && method === 'POST') {
+      if (action === 'message' && actionMethod) {
+        await requireRemoteSession(req, requiredPermission)
         const body = await readJsonBody(req)
         const result = await chatActions.sendMessage(handle, body?.text)
         sendJson(res, 200, { ok: true, send: result })
         return
       }
-      if (action === 'interrupt' && segments.length === 4 && method === 'POST') {
+      if (action === 'interrupt' && actionMethod) {
+        await requireRemoteSession(req, requiredPermission)
         await readJsonBody(req)
         const result = await chatActions.interrupt(handle)
         sendJson(res, 200, { ok: true, interrupt: result })
         return
       }
-      if (action === 'submit' && segments.length === 4 && method === 'POST') {
+      if (action === 'submit' && actionMethod) {
+        await requireRemoteSession(req, requiredPermission)
         await readJsonBody(req)
         const result = await chatActions.submitPending(handle)
         sendJson(res, 200, { ok: true, submit: result })
         return
       }
-      if (action === 'prompt' && segments.length === 4 && method === 'POST') {
+      if (action === 'prompt' && actionMethod) {
+        await requireRemoteSession(req, requiredPermission)
         const body = await readJsonBody(req)
         const result = await chatActions.respondToPrompt(handle, body)
         sendJson(res, 200, { ok: true, prompt: result })
         return
       }
-      if (action === 'image' && segments.length === 4 && method === 'POST') {
+      if (action === 'image' && actionMethod) {
+        await requireRemoteSession(req, requiredPermission)
         const body = await readJsonBody(req, 26 * 1024 * 1024)
         const result = await chatActions.attachImage(handle, body)
         sendJson(res, 200, { ok: true, image: result })
@@ -425,10 +550,30 @@ export function createWebServer({
       if (error instanceof PocketError && error.status >= 500) {
         log(`${req.method} ${req.url?.split('?')[0]} -> ${error.status} ${error.code}`)
       } else if (!(error instanceof PocketError)) {
-        log(`Erro inesperado em ${req.method} ${req.url?.split('?')[0]}: ${error?.stack ?? error}`)
+        log(
+          `Erro inesperado em ${req.method} ${req.url?.split('?')[0]}: ${error?.message ?? 'erro'}`
+        )
+      }
+      if (error instanceof PocketError && error.status === 401) {
+        try {
+          res.setHeader('Set-Cookie', clearCookieHeader(req, SESSION_COOKIE))
+        } catch {
+          // ignore
+        }
       }
       sendError(res, error)
     })
+  })
+
+  server.headersTimeout = 20_000
+  server.requestTimeout = 60_000
+
+  server.on('upgrade', (_req, socket) => {
+    try {
+      socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
+    } catch {
+      // ignore
+    }
   })
 
   server.on('clientError', (_error, socket) => {
@@ -471,27 +616,12 @@ export function createWebServer({
     get port() {
       return actualPort
     },
-    buildPanelInfo,
+    buildPanelInfo: panelSurface.buildPanelInfo,
+    syncTunnelOrigin,
     close: () =>
       new Promise((resolve) => {
         server.close(() => resolve())
         server.closeAllConnections?.()
       })
-  }
-}
-
-export async function generateTerminalQr(text) {
-  if (!qrcode) {
-    return ''
-  }
-  try {
-    return await qrcode.toString(text, {
-      type: 'utf8',
-      small: true,
-      errorCorrectionLevel: 'M',
-      margin: 2
-    })
-  } catch {
-    return ''
   }
 }

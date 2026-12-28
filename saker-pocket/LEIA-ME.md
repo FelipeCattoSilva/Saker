@@ -9,23 +9,25 @@ Não precisa instalar aplicativo em loja e não depende de serviços online de t
 ### Pelo próprio Saker (recomendado)
 
 1. Abra o Saker no PC com os projetos e chats que você quer acompanhar.
-2. Na barra lateral, clique em **Mobile** (**Saker Mobile**). A janela já inicia o compartilhamento e mostra o QR code e o link de acesso.
-3. Escaneie o QR code com a câmera do celular ou copie o link. Na primeira vez o Saker baixa o `cloudflared` (cerca de 56 MB) na pasta de dados do Saker e leva alguns segundos até o QR code aparecer.
-4. No celular, use a opção de adicionar à tela inicial para abrir como um app.
-5. Pode fechar a janela do Saker Mobile: o compartilhamento continua enquanto o Saker estiver aberto. Para encerrar, abra **Mobile** de novo e clique em **Parar**. O botão **Gerar novo código** invalida o QR e o link antigos.
+2. Em **Ajustes → Segurança remota**, configure o e-mail autorizado do túnel protegido e confira o limite de dispositivos (padrão: 1).
+3. Na barra lateral, clique em **Mobile** (**Saker Mobile**). A janela inicia o servidor local e mostra um QR code temporário de uso único.
+4. Escaneie o QR code com a câmera do celular. O celular gera uma chave privada não exportável no navegador e mostra um código de 6 dígitos.
+5. Confira se o código exibido no celular é o mesmo mostrado no PC e clique em **Aprovar dispositivo** no Saker. Na primeira vez o Saker baixa o `cloudflared` (cerca de 56 MB) na pasta de dados do Saker e leva alguns segundos até o QR code aparecer.
+6. No celular, use a opção de adicionar à tela inicial para abrir como um app.
+7. Pode fechar a janela do Saker Mobile: o compartilhamento continua enquanto o Saker estiver aberto. Para encerrar, abra **Mobile** de novo e clique em **Parar**. O botão **Gerar novo código** invalida o QR e pedidos pendentes.
 
 Na janela integrada, os dados do Saker Mobile ficam na pasta do perfil do Saker (`saker-mobile`), separados do modo `.bat`.
 
 ### Pelo atalho `.bat` (alternativa standalone)
 
 1. Deixe o app Saker aberto no PC.
-2. Dê dois cliques em `Abrir Saker no Celular.bat`, na raiz do repositório Saker.
-3. O painel abre no navegador do PC com um QR code e o link de acesso. Na primeira vez, o Saker Pocket baixa o `cloudflared` para `saker-pocket/bin/` e leva alguns segundos para o link do celular aparecer.
-4. Escaneie o QR code com a câmera do celular ou abra o link no navegador do celular.
+2. Dê dois cliques em `Abrir Saker no Celular.bat`, na raiz do repositório Saker. Se ainda não houver e-mail configurado, preencha o campo de e-mail autorizado no painel local.
+3. O painel abre no navegador do PC com um QR code temporário de uso único. Na primeira vez, o Saker Pocket baixa o `cloudflared` para `saker-pocket/bin/` e leva alguns segundos para o link do celular aparecer.
+4. Escaneie o QR code com a câmera do celular, confira o código de 6 dígitos exibido no celular e aprove o dispositivo no painel local.
 5. No celular, use a opção de adicionar à tela inicial para abrir como um app.
 6. Deixe a janela preta do Saker Pocket aberta enquanto estiver usando o celular. Para encerrar, pressione `Ctrl+C` nela.
 
-O link atual do modo `.bat` também fica salvo em `saker-pocket/ACESSO-ATUAL.txt`. O endereço do túnel muda a cada vez que o compartilhamento é iniciado, então use sempre o QR code ou link mais recente.
+O arquivo `saker-pocket/ACESSO-ATUAL.txt` registra apenas o endereço do painel local e o estado do compartilhamento, sem links secretos. O endereço do túnel muda a cada vez que o compartilhamento é iniciado; nesse caso será necessário parear o celular novamente.
 
 ## O que dá para fazer no celular
 
@@ -54,21 +56,25 @@ node saker-pocket/iniciar.mjs
 ```
 
 - `--porta 8787` muda a porta local do Saker Pocket.
-- `--lan` libera o acesso também na mesma rede Wi-Fi e mostra o link `http://IP-DO-PC:8787`. Sem ele, o servidor local escuta só em `127.0.0.1`.
-- `--sem-tunel` não abre o túnel HTTPS do Cloudflare.
-- `--novo-token` gera um código de acesso novo e invalida os links antigos.
+- `--sem-tunel` não abre o túnel HTTPS protegido do Cloudflare.
+- `--allowed-email <e-mail>` define o e-mail autorizado no túnel protegido.
+- `--novo-token` revoga dispositivos e sessões existentes e exige um novo pareamento.
 - `--cloudflared <caminho>` usa um executável do cloudflared que você já tenha.
 - `--abrir-painel` abre o painel no navegador do PC. O `.bat` já usa essa opção.
 - `--ajuda` mostra a lista de opções.
 
+O servidor local escuta somente em `127.0.0.1`; a opção antiga `--lan` foi desativada por segurança.
+
 ## Segurança e privacidade
 
-- O link contém um código de acesso aleatório de 256 bits. Quem tiver o link consegue ler e mandar mensagens nos seus chats, então trate o QR code e o link como senha e não compartilhe.
-- O QR code e o link só aparecem no painel local e no terminal do PC depois que o Saker Pocket inicia. O painel local exige o mesmo código de acesso.
-- Para trocar o código e derrubar links antigos, rode com `--novo-token`.
-- Por padrão o servidor local escuta somente em `127.0.0.1`; o `cloudflared` faz a ponte HTTPS de dentro da mesma máquina. Com `--lan`, o servidor também aceita conexões da rede local.
-- O túnel usado é o Quick Tunnel do Cloudflare, sem conta e sem custo, indicado para protótipo. O tráfego passa pela borda do Cloudflare em HTTPS. Para uso contínuo, prefira uma VPN privada entre o PC e o celular (como Tailscale ou WireGuard) ou um túnel próprio.
-- O túnel temporário pode cair ou mudar de endereço. O Saker Pocket tenta reconectar sozinho, e o painel mostra o estado atualizado.
+- O acesso remoto só usa o túnel Quick protegido do Cloudflare com `--allowed-mail`. Se o cloudflared instalado não suportar essa proteção ou não houver e-mail autorizado, o túnel não inicia.
+- O QR code é temporário, de uso único e só cria um pedido de pareamento. O celular gera uma chave ECDSA P-256 privada não exportável no navegador (Web Crypto + IndexedDB) e a autenticação usa desafio-assinatura de uso único. Conhecer o link não dá acesso aos chats.
+- Um novo dispositivo só é autorizado após aprovação presencial no Saker, comparando o código de 6 dígitos exibido no celular e no PC. O limite padrão é 1 dispositivo autorizado e pode ser alterado em **Ajustes → Segurança remota**.
+- As sessões usam cookies `HttpOnly`, `SameSite=Strict` e `Secure` no túnel HTTPS, com expiração por inatividade e absoluta, renovação com rotação de token e revogação imediata. Nenhum token permanente fica na URL ou no `localStorage`.
+- O acesso remoto não expõe o runtime interno do Saker nem rotas administrativas: o servidor remoto só aceita rotas autenticadas de leitura, envio e ações de chat, separadas por permissões, e valida origem, conteúdo, tamanho e limites de tentativas.
+- Em **Ajustes → Segurança remota** também ficam disponíveis dispositivos vinculados, sessões ativas, último acesso, histórico de tentativas, revogação, encerramento de todas as sessões, regeneração do QR e bloqueio de emergência.
+- O túnel usado é o Quick Tunnel protegido do Cloudflare, sem custo. O tráfego passa pela borda do Cloudflare em HTTPS. Criptografia ponta a ponta na camada da aplicação não está implementada nesta versão; para uso contínuo com dados muito sensíveis, prefira também uma VPN privada entre o PC e o celular (como Tailscale ou WireGuard) ou um túnel próprio.
+- O túnel temporário pode cair ou mudar de endereço. O Saker Pocket tenta reconectar sozinho, monitora a conexão e o painel mostra o estado atualizado. Quando o endereço muda, o pareamento anterior é invalidado e é necessário parear de novo.
 
 ## Limitações conhecidas do protótipo
 
@@ -87,7 +93,7 @@ node saker-pocket/iniciar.mjs
 
 ## Como funciona
 
-- `iniciar.mjs`: sobe o servidor HTTP local, inicia o túnel quando disponível, imprime o QR code no terminal, abre o painel e escreve `ACESSO-ATUAL.txt`.
+- `iniciar.mjs`: sobe o servidor HTTP local, inicia o túnel protegido quando disponível, abre o painel local e escreve `ACESSO-ATUAL.txt` sem segredos.
 - `lib/runtime-client.mjs`: encontra o runtime do Saker aberto no PC pelo arquivo de metadados do perfil e conversa com ele pelo canal local (named pipe no Windows, socket Unix em macOS/Linux). Não precisa de rede nem de login.
 - `lib/projects-snapshot.mjs`: monta a lista de projetos e chats a partir dos worktrees, abas de sessão, terminais e estado dos agentes; inclui a pergunta ou permissão pendente e a identidade de transcrição de cada sessão.
 - `lib/transcript-view.mjs`: projeta as páginas de `nativeChat.readSession` do Saker em blocos leves para o celular (texto, pensamento, chamada e saída de ferramenta, imagem, subagente e tarefa em segundo plano), resumindo entradas e saídas longas.
@@ -96,18 +102,19 @@ node saker-pocket/iniciar.mjs
 - `lib/chat-actions.mjs`: envia mensagens, submete anexos, interrompe o turno, responde perguntas e permissões com passos cronometrados e envia imagens em blocos para o runtime do Saker. Também controla os anexos pendentes de cada chat para remover uma imagem antes do envio, limpando o compositor do agente e recolocando as imagens restantes, e limpa essa lista quando a mensagem é enviada.
 - `lib/state.mjs`: mantém o cache do estado, das telas do terminal e das páginas de transcrição; encontra sessões, indexa a identidade de transcrição, controla perguntas já respondidas para evitar respostas duplicadas e filtra as mensagens apagadas do Saker Pocket com `hideTranscriptMessage`. O endpoint `GET /api/chats/:handle/transcript` serve as páginas de conversa com `limit` e `beforeOffset`; `POST /api/chats/:handle/transcript/hide` apaga uma mensagem da visualização do celular.
 - `lib/hidden-transcript-store.mjs`: guarda por chat, em `dados/transcricoes-ocultas.json`, os IDs das mensagens apagadas do Saker Pocket, para que continuem ocultas ao recarregar a página e ao carregar mensagens antigas.
-- `lib/tunnel.mjs`: baixa o `cloudflared` na primeira execução, abre o Quick Tunnel para a porta local e tenta reconectar se o processo cair.
-- `lib/web-server.mjs` e `public/`: servem o app móvel instalável (PWA) e o painel local. A API exige o código de acesso no cabeçalho `Authorization`, limita o tamanho das mensagens e não expõe rotas de arquivos do PC. As rotas `POST /api/chats/:handle/attachments` e `POST /api/chats/:handle/transcript/hide` cuidam da remoção de anexos pendentes e de mensagens apagadas do celular. O cabeçalho `Permissions-Policy` libera o microfone apenas para a própria página (`microphone=(self)`), usada pelo ditado por voz em `public/app.js` (`startDictation`, `stopDictation`, `toggleDictation`).
+- `lib/tunnel.mjs`: baixa o `cloudflared` na primeira execução, exige suporte a `--allowed-mail`, abre o Quick Tunnel protegido para a porta local, monitora a conexão e tenta reconectar se o processo cair.
+- `lib/remote-security.mjs`, `lib/remote-security-base.mjs`, `lib/security-helpers.mjs` e `lib/security-store.mjs`: pareamento temporário, aprovação local, desafios ECDSA de uso único, sessões, permissões, limite de dispositivos, revogação e persistência do estado de segurança (com selo do sistema operacional no app desktop).
+- `lib/web-server.mjs`, `lib/panel-routes.mjs`, `lib/static-files.mjs` e `public/`: servem o app móvel instalável (PWA) e o painel local. A API remota exige cookie de sessão autenticado, valida origem/CSRF, separa permissões de leitura, envio e ações, limita tentativas e não expõe rotas de arquivos do PC nem administração de segurança. O painel local só atende conexões loopback e usa sessão própria. As rotas `POST /api/chats/:handle/attachments` e `POST /api/chats/:handle/transcript/hide` cuidam da remoção de anexos pendentes e de mensagens apagadas do celular. O cabeçalho `Permissions-Policy` libera o microfone apenas para a própria página (`microphone=(self)`), usada pelo ditado por voz em `public/app.js` (`startDictation`, `stopDictation`, `toggleDictation`).
 - `dados/`, `bin/` e `ACESSO-ATUAL.txt` são gerados localmente e ficam fora do Git. No app desktop, o Saker Mobile importa estes mesmos módulos e sobrescreve `SAKER_POCKET_DATA_DIR`, `SAKER_POCKET_BIN_DIR` e `SAKER_POCKET_ACCESS_FILE` para usar a pasta do perfil do Saker; o código é empacotado como recurso extra `saker-pocket` do instalador.
 
 ## Solução de problemas
 
 - **O painel diz que o Saker está sem conexão:** confirme que o app Saker está aberto e com projetos carregados. O Saker Pocket tenta reconectar sozinho, e o botão Tentar de novo força uma nova leitura.
-- **O QR code não aparece no painel:** aguarde o túnel ficar ativo ou veja a mensagem de erro exibida. Sem internet para o Cloudflare, use `--lan` na mesma rede Wi-Fi.
-- **O link do celular parou de funcionar:** o túnel pode ter sido reiniciado e gerado outro endereço. Abra o painel no PC e escaneie o QR code novo.
-- **O celular abriu a página mas não conecta:** verifique se o código de acesso do link é o atual. Se você usou `--novo-token`, links antigos param de funcionar.
+- **O QR code não aparece no painel:** confira se o e-mail autorizado está configurado em **Ajustes → Segurança remota** (ou no painel do modo `.bat`), aguarde o túnel ficar ativo ou veja a mensagem de erro exibida. Sem internet para o Cloudflare o túnel protegido não abre.
+- **O link do celular parou de funcionar:** o túnel pode ter sido reiniciado e gerado outro endereço; nesse caso o pareamento anterior é invalidado. Abra o painel no PC e escaneie o QR code novo.
+- **O celular abriu a página mas não conecta:** o QR pode ter expirado ou o dispositivo foi revogado. Gere um novo QR no PC e aprove o pareamento novamente.
 - **Mensagem recusada:** o chat pode ter sido fechado ou o agente pode estar aguardando uma permissão no PC. Confira o estado no terminal ao vivo.
-- **Com `--lan` o celular não abre o link Wi-Fi:** confirme que o celular está na mesma rede do PC e permita o Node.js na rede privada se o firewall do Windows perguntar. Fora de casa use o túnel HTTPS normal, que não precisa dessa liberação.
+- **O túnel não inicia:** verifique se o `cloudflared` instalado é recente o suficiente para aceitar `--allowed-mail` e se o e-mail autorizado é válido. O Saker não abre um túnel desprotegido como fallback.
 - **O cartão de pergunta não apareceu:** o agente pode estar usando um seletor que o Saker não publica no estado. Abra a aba Terminal ao vivo para ver o que está na tela ou responda no PC. Se a pergunta já foi respondida, o cartão some sozinho na próxima atualização.
 - **A imagem não anexou:** confira se o arquivo é JPG, PNG, WebP, GIF ou BMP e tente uma imagem menor. Se o cartão de pergunta estiver aberto, responda primeiro; o botão de anexar volta a ficar disponível depois.
 - **Colar imagem não encontrou a foto ou pediu permissão:** copie a imagem de novo no aplicativo de origem e toque em Colar imagem; se o navegador pedir permissão de área de transferência, permita. Se o aparelho não expuser fotos da área de transferência para o navegador, use o botão de imagem e escolha a foto na galeria.

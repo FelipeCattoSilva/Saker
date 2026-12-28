@@ -31,6 +31,7 @@ const SETTINGS_NAV_TARGETS = [
   'computer-use',
   'developer-permissions',
   'privacy',
+  'saker-remote-security',
   'advanced',
   'dev',
   'voice',

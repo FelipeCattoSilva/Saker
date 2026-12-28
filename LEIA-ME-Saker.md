@@ -10,7 +10,7 @@ Os atalhos desta pasta ajudam a preparar o ambiente, abrir o código e gerar o i
 4. Execute **Gerar Instalador Saker.bat** para compilar os auxiliares Windows, validar tipos e gerar o instalador. O processo para no primeiro erro e não publica nada.
 5. Envie aos amigos somente **dist/saker-windows-setup.exe**. A pasta inteira contém o código para desenvolvimento.
 
-No app aberto, a barra lateral tem o botão **Mobile** (**Saker Mobile**): ele liga o compartilhamento com o celular, mostra o QR code para conectar e permite parar ou gerar um código novo sem precisar do atalho `.bat`. O `.bat` continua disponível como alternativa e usa a pasta `saker-pocket/` do repositório; a janela integrada usa uma pasta de dados própria dentro do perfil do Saker.
+No app aberto, a barra lateral tem o botão **Mobile** (**Saker Mobile**): ele liga o compartilhamento com o celular, mostra um QR code temporário de pareamento e permite parar ou gerar um código novo sem precisar do atalho `.bat`. Em **Ajustes → Segurança remota** ficam o e-mail autorizado do túnel protegido, o limite e os dispositivos vinculados, as sessões ativas, o histórico de tentativas, revogação, encerramento de sessões e o bloqueio de emergência. O `.bat` continua disponível como alternativa e usa a pasta `saker-pocket/` do repositório; a janela integrada usa uma pasta de dados própria dentro do perfil do Saker.
 
 Em **Ajustes → Sobre o Saker** também ficam a versão instalada e o fluxo de atualização automática pelas releases públicas do GitHub (`FelipeCattoSilva/Saker`). O instalador novo é baixado e verificado pelo SHA-256; o botão **Reiniciar e instalar** aplica a atualização e abre o Saker de novo.
 

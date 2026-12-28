@@ -10,46 +10,11 @@ import {
 } from '@/components/ui/dialog'
 import { installWindowVisibilityInterval } from '@/lib/window-activity/window-visibility-interval'
 import type { SakerMobileStatus } from '../../../../shared/saker-mobile'
+import { statusBadge } from './SakerMobileDialogStatus'
 import { SakerMobileQrPanel } from './SakerMobileQrPanel'
 
 function messageFromError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
-}
-
-function statusBadge(status: SakerMobileStatus | null): { label: string; className: string } {
-  if (!status) {
-    return { label: 'Carregando…', className: 'border-border bg-card text-muted-foreground' }
-  }
-  if (status.state === 'starting') {
-    return {
-      label: 'Iniciando…',
-      className:
-        'border-status-warning-border bg-status-warning-background text-status-warning-text'
-    }
-  }
-  if (status.state === 'error') {
-    return { label: 'Erro', className: 'border-destructive/30 bg-destructive/10 text-destructive' }
-  }
-  if (status.state === 'running') {
-    if (status.tunnel.state === 'running' && status.links.public) {
-      return {
-        label: 'Pronto para conectar',
-        className: 'border-status-success-border bg-status-success-background text-status-success'
-      }
-    }
-    if (status.tunnel.state === 'error') {
-      return {
-        label: 'Túnel indisponível',
-        className: 'border-destructive/30 bg-destructive/10 text-destructive'
-      }
-    }
-    return {
-      label: 'Abrindo túnel…',
-      className:
-        'border-status-warning-border bg-status-warning-background text-status-warning-text'
-    }
-  }
-  return { label: 'Desligado', className: 'border-border bg-card text-muted-foreground' }
 }
 
 export default function SakerMobileDialog({ onClose }: { onClose: () => void }): React.JSX.Element {
@@ -151,13 +116,31 @@ export default function SakerMobileDialog({ onClose }: { onClose: () => void }):
   const rotateToken = (): void => {
     if (
       !window.confirm(
-        'Gerar um código novo? O link e o QR code atuais param de funcionar e todos os celulares precisam escanear de novo.'
+        'Gerar um novo QR code? O QR atual e pedidos pendentes serão invalidados. Dispositivos já aprovados continuam vinculados.'
       )
     ) {
       return
     }
     autoStartTried.current = true
     void runAction(() => api.rotateToken())
+  }
+
+  const runPairingAction = async (
+    action: (requestId: string) => Promise<unknown>,
+    requestId: string
+  ): Promise<void> => {
+    if (busy) {
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      await action(requestId)
+      setStatus(await api.getStatus())
+    } catch (caught) {
+      setError(messageFromError(caught))
+    }
+    setBusy(false)
   }
 
   const copyLink = async (link: string | null): Promise<void> => {
@@ -185,6 +168,7 @@ export default function SakerMobileDialog({ onClose }: { onClose: () => void }):
     status?.tunnel.state === 'running' &&
     Boolean(status?.links.public) &&
     Boolean(status?.qrDataUrl)
+  const pendingPairings = status?.security.pendingPairings ?? []
   const badge = statusBadge(status)
 
   return (
@@ -230,20 +214,61 @@ export default function SakerMobileDialog({ onClose }: { onClose: () => void }):
               />
 
               <div className="flex min-w-0 flex-col gap-3">
+                {pendingPairings.map((pending) => (
+                  <div
+                    key={pending.id}
+                    className="rounded-lg border border-status-warning-border bg-status-warning-background p-3"
+                  >
+                    <p className="text-sm font-medium">Novo dispositivo aguardando aprovação</p>
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      Confira se o código exibido no celular é exatamente este antes de aprovar:
+                    </p>
+                    <p
+                      className="my-2 text-center font-mono text-3xl font-semibold tracking-[0.18em] text-foreground"
+                      aria-label={`Código de verificação ${pending.verificationCode}`}
+                    >
+                      {pending.verificationCode}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {pending.deviceName} · pedido às{' '}
+                      {new Date(pending.requestedAt).toLocaleTimeString('pt-BR')}
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void runPairingAction(api.approvePairing, pending.id)}
+                      >
+                        Aprovar dispositivo
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => void runPairingAction(api.rejectPairing, pending.id)}
+                      >
+                        Rejeitar
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+
                 <ol className="flex flex-col gap-2.5 text-sm">
                   <li className="flex items-start gap-2.5">
                     <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold text-muted-foreground">
                       1
                     </span>
-                    <span>Escaneie o QR code com a câmera do celular ou abra o link copiado.</span>
+                    <span>Escaneie o QR code temporário com a câmera do celular.</span>
                   </li>
                   <li className="flex items-start gap-2.5">
                     <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold text-muted-foreground">
                       2
                     </span>
                     <span>
-                      Converse com os agentes, veja a transcrição, anexe imagens e dite por voz pelo
-                      navegador do celular.
+                      Compare o código no celular com o exibido aqui e aprove o dispositivo neste
+                      PC.
                     </span>
                   </li>
                   <li className="flex items-start gap-2.5">
@@ -251,8 +276,8 @@ export default function SakerMobileDialog({ onClose }: { onClose: () => void }):
                       3
                     </span>
                     <span>
-                      Deixe o Saker aberto neste PC. O túnel muda de endereço quando o Saker Mobile
-                      é reiniciado.
+                      Depois de aprovado, converse com os agentes, veja a transcrição, anexe imagens
+                      e dite por voz pelo navegador do celular.
                     </span>
                   </li>
                 </ol>
@@ -279,11 +304,26 @@ export default function SakerMobileDialog({ onClose }: { onClose: () => void }):
                   </div>
                 )}
 
+                {running && status?.security && (
+                  <div className="space-y-1 rounded-lg border border-border/60 bg-card px-3 py-2 text-xs text-muted-foreground">
+                    <p>
+                      {status.security.authorizedEmail
+                        ? `E-mail autorizado no túnel protegido: ${status.security.authorizedEmail}`
+                        : 'Configure o e-mail autorizado em Ajustes → Segurança remota para abrir o túnel protegido.'}
+                    </p>
+                    <p>
+                      Dispositivos vinculados: {status.security.deviceCount} de{' '}
+                      {status.security.maxDevices}
+                    </p>
+                  </div>
+                )}
+
                 <div className="flex items-start gap-2 rounded-lg border border-border/60 bg-card px-3 py-2 text-xs text-muted-foreground">
                   <ShieldAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
                   <p className="min-w-0 leading-relaxed">
-                    Trate este link como uma senha. Quem escanear o QR ou copiar o link pode ler e
-                    enviar mensagens, anexar imagens e responder permissões nos seus chats.
+                    O QR e o link são temporários e não dão acesso sozinhos. Só dispositivos
+                    aprovados por você podem ler e enviar mensagens, anexar imagens e responder
+                    permissões nos seus chats.
                   </p>
                 </div>
 
@@ -340,7 +380,7 @@ export default function SakerMobileDialog({ onClose }: { onClose: () => void }):
             <DialogHeader>
               <DialogTitle>Escaneie com o celular</DialogTitle>
               <DialogDescription>
-                Abra a câmera do celular e aponte para o QR code do Saker Mobile.
+                Abra a câmera do celular e aponte para o QR code temporário do Saker Mobile.
               </DialogDescription>
             </DialogHeader>
             <div className="flex flex-col items-center gap-3">

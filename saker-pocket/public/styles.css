@@ -473,6 +473,32 @@ a {
   gap: 4px;
 }
 
+.pairing-help p {
+  margin: 8px 0 0;
+}
+
+.pairing-code,
+.panel-approval-code {
+  margin: 4px 0;
+  padding: 18px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
 /* Home */
 
 .home-view {

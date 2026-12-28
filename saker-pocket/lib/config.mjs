@@ -1,5 +1,3 @@
-import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 
@@ -13,7 +11,6 @@ export const POCKET_ROOT = join(LIB_DIR, '..')
 export const PUBLIC_DIR = join(POCKET_ROOT, 'public')
 export const DATA_DIR = envPath('SAKER_POCKET_DATA_DIR', join(POCKET_ROOT, 'dados'))
 export const BIN_DIR = envPath('SAKER_POCKET_BIN_DIR', join(POCKET_ROOT, 'bin'))
-export const CONFIG_FILE = join(DATA_DIR, 'config.json')
 export const ACCESS_FILE = envPath(
   'SAKER_POCKET_ACCESS_FILE',
   join(POCKET_ROOT, 'ACESSO-ATUAL.txt')
@@ -26,16 +23,16 @@ Uso:
 
 Opções:
   --porta <n>, --port <n>     Porta local do Saker Pocket (padrão: 8787)
-  --host <ip>                 Interface local (padrão: 127.0.0.1)
-  --lan                       Também aceita celulares na mesma rede Wi-Fi (usa 0.0.0.0)
-  --sem-tunel, --no-tunnel    Não abre o túnel HTTPS do Cloudflare
+  --sem-tunel, --no-tunnel    Não abre o túnel HTTPS protegido do Cloudflare
+  --allowed-email <e-mail>    E-mail autorizado no túnel protegido (também pode ser configurado no painel)
   --cloudflared <caminho>     Usa um cloudflared já instalado
-  --novo-token                Gera um novo código de acesso e invalida links antigos
-  --abrir-painel, --open      Abre o painel com QR code no navegador deste PC
+  --novo-token                Revoga dispositivos e sessões e gera um novo pareamento
+  --abrir-painel, --open      Abre o painel local com QR code no navegador deste PC
   --ajuda, --help             Mostra esta ajuda
 
 O Saker precisa estar aberto neste PC. Deixe esta janela aberta enquanto usa o celular.
-Para encerrar, pressione Ctrl+C.
+O servidor local escuta apenas em 127.0.0.1; o acesso remoto usa o túnel HTTPS protegido
+com aprovação de novos dispositivos pelo PC. Para encerrar, pressione Ctrl+C.
 `
 
 function parsePort(value) {
@@ -44,6 +41,16 @@ function parsePort(value) {
     throw new Error(`Porta inválida: ${value}. Use um número entre 1024 e 65535.`)
   }
   return parsed
+}
+
+function normalizeLoopbackHost(value) {
+  const host = String(value ?? '')
+    .trim()
+    .toLowerCase()
+  if (host === '127.0.0.1' || host === 'localhost' || host === '::1') {
+    return host === '::1' ? '127.0.0.1' : host
+  }
+  throw new Error('O servidor local do Saker Pocket agora escuta apenas em 127.0.0.1.')
 }
 
 export function parseArgs(argv) {
@@ -56,7 +63,8 @@ export function parseArgs(argv) {
     cloudflared: null,
     rotateToken: false,
     openPanel: false,
-    help: false
+    help: false,
+    allowedEmail: null
   }
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
@@ -81,12 +89,12 @@ export function parseArgs(argv) {
         break
       case '--host':
       case '--bind':
-        options.host = next()
+        options.host = normalizeLoopbackHost(next())
         break
       case '--lan':
-        options.lan = true
-        options.host = '0.0.0.0'
-        break
+        throw new Error(
+          'A exposição na rede local (--lan) foi desativada por segurança. Use o túnel HTTPS protegido.'
+        )
       case '--no-tunnel':
       case '--sem-tunel':
       case '--sem-túnel':
@@ -94,6 +102,10 @@ export function parseArgs(argv) {
         break
       case '--cloudflared':
         options.cloudflared = next()
+        break
+      case '--allowed-email':
+      case '--email':
+        options.allowedEmail = next().trim().toLowerCase()
         break
       case '--novo-token':
       case '--new-token':
@@ -108,29 +120,6 @@ export function parseArgs(argv) {
     }
   }
   return options
-}
-
-export function loadToken({ rotate = false } = {}) {
-  mkdirSync(DATA_DIR, { recursive: true })
-  let config = null
-  if (!rotate && existsSync(CONFIG_FILE)) {
-    try {
-      const parsed = JSON.parse(readFileSync(CONFIG_FILE, 'utf8'))
-      if (typeof parsed?.token === 'string' && /^[a-f0-9]{32,128}$/i.test(parsed.token)) {
-        config = parsed
-      }
-    } catch {
-      config = null
-    }
-  }
-  if (!config) {
-    config = {
-      token: randomBytes(32).toString('hex'),
-      createdAt: new Date().toISOString()
-    }
-    writeFileSync(CONFIG_FILE, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 })
-  }
-  return config.token
 }
 
 function isPrivateIPv4(address) {

@@ -8,6 +8,7 @@ import {
   getPluginsSectionPresentation
 } from '@/components/settings/plugins/plugins-search'
 import { getPrivacyPaneSearchEntries } from '@/components/settings/privacy/privacy-search'
+import { getSakerRemoteSecuritySearchEntries } from '@/components/settings/security/saker-remote-security-search'
 import { getRepositoryPaneSearchEntries } from '@/components/settings/repository/repository-search'
 import { buildSettingsProjectList } from '@/components/settings/navigation/settings-project-list'
 import { getSshPaneSearchEntries } from '@/components/settings/ssh/ssh-search'
@@ -96,6 +97,21 @@ export function buildRemoteSettingsSections(
       searchEntries: getPrivacyPaneSearchEntries(),
       group: 'security'
     },
+    ...(showDesktopOnlySettings
+      ? [
+          {
+            id: 'saker-remote-security',
+            title: t('settings.security.remote.title', 'Segurança remota'),
+            description: t(
+              'settings.security.remote.description',
+              'Pareamento de dispositivos, túnel protegido, sessões e bloqueio de emergência do Saker Mobile.'
+            ),
+            icon: ShieldCheck,
+            searchEntries: getSakerRemoteSecuritySearchEntries(),
+            group: 'security'
+          }
+        ]
+      : []),
     ...(showDesktopOnlySettings
       ? [
           {

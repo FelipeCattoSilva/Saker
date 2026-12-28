@@ -2,7 +2,13 @@ import { access } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app } from 'electron'
-import type { SakerMobileState, SakerMobileStatus } from '../../shared/saker-mobile'
+import type {
+  SakerMobilePermission,
+  SakerMobileSecuritySettingsPatch,
+  SakerMobileSecuritySnapshot,
+  SakerMobileState,
+  SakerMobileStatus
+} from '../../shared/saker-mobile'
 
 export type PocketServerOptions = {
   port: number
@@ -13,7 +19,6 @@ export type PocketServerOptions = {
 }
 
 export type PocketConfigModule = {
-  loadToken: (options?: { rotate?: boolean }) => string
   parseArgs: (argv: string[]) => PocketServerOptions
 }
 
@@ -23,7 +28,21 @@ export type PocketPanelInfo = {
   primaryUrl?: unknown
   qrDataUrl?: unknown
   localPanelUrl?: unknown
-  tunnel?: { enabled?: unknown; state?: unknown; error?: unknown; attempt?: unknown; url?: unknown }
+  pairing?: { active?: unknown; expiresAt?: unknown }
+  security?: {
+    authorizedEmail?: unknown
+    maxDevices?: unknown
+    deviceCount?: unknown
+    pendingPairings?: unknown
+  }
+  tunnel?: {
+    enabled?: unknown
+    state?: unknown
+    error?: unknown
+    attempt?: unknown
+    url?: unknown
+    protected?: unknown
+  }
   saker?: {
     connected?: unknown
     error?: unknown
@@ -36,6 +55,7 @@ export type PocketWebServer = {
   listen: () => Promise<number>
   close: () => Promise<void>
   buildPanelInfo: () => Promise<PocketPanelInfo>
+  syncTunnelOrigin: () => Promise<void>
   readonly port: number
 }
 
@@ -43,7 +63,7 @@ type PocketWebServerModule = {
   createWebServer: (args: {
     stateService: unknown
     chatActions: unknown
-    token: string
+    security: PocketRemoteSecurity
     options: PocketServerOptions
     getTunnel: () => PocketTunnel | null
     log: (message: string) => void
@@ -79,13 +99,52 @@ export type PocketTunnel = {
     error?: string | null
     attempt?: number
     url?: string | null
+    protected?: boolean
   }
   start: () => Promise<void>
   stop: () => Promise<void>
+  onChange: (listener: (status: PocketTunnel['status']) => void) => () => void
 }
 
 type PocketTunnelModule = {
-  QuickTunnel: new (options: { port: number; log?: (message: string) => void }) => PocketTunnel
+  QuickTunnel: new (options: {
+    port: number
+    log?: (message: string) => void
+    explicitPath?: string | null
+    getAllowedEmail?: () => string
+    allowedEmail?: string
+  }) => PocketTunnel
+}
+
+export type PocketRemoteSecurity = {
+  whenReady: () => Promise<unknown>
+  getPublicSummary: () => {
+    authorizedEmail: string
+    maxDevices: number
+    deviceCount: number
+    pendingPairings: SakerMobileStatus['security']['pendingPairings']
+  }
+  getManagementSnapshot: () => Promise<SakerMobileSecuritySnapshot>
+  updateSettings: (patch: SakerMobileSecuritySettingsPatch) => Promise<SakerMobileSecuritySnapshot>
+  approvePairing: (requestId: string) => Promise<SakerMobileSecuritySnapshot>
+  rejectPairing: (requestId: string) => Promise<SakerMobileSecuritySnapshot>
+  revokeDevice: (deviceId: string) => Promise<SakerMobileSecuritySnapshot>
+  setDevicePermissions: (
+    deviceId: string,
+    permissions: SakerMobilePermission[]
+  ) => Promise<SakerMobileSecuritySnapshot>
+  revokeAllSessions: () => Promise<SakerMobileSecuritySnapshot>
+  rotatePairingInvitation: () => Promise<SakerMobileSecuritySnapshot>
+  emergencyLock: () => Promise<SakerMobileSecuritySnapshot>
+  syncRemoteOrigin: (origin: string | null) => Promise<boolean>
+}
+
+type PocketRemoteSecurityModule = {
+  RemoteSecurity: new (options?: {
+    seal?: ((value: string) => Promise<string> | string) | null
+    unseal?: ((value: string) => Promise<string> | string) | null
+    log?: (message: string) => void
+  }) => PocketRemoteSecurity
 }
 
 export type SakerPocketModules = {
@@ -95,6 +154,35 @@ export type SakerPocketModules = {
   stateModule: PocketStateServiceModule
   actionsModule: PocketChatActionsModule
   tunnelModule: PocketTunnelModule
+  securityModule: PocketRemoteSecurityModule
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function mapPendingPairings(value: unknown): SakerMobileStatus['security']['pendingPairings'] {
+  if (!Array.isArray(value)) {
+    return []
+  }
+  const result: SakerMobileStatus['security']['pendingPairings'] = []
+  for (const entry of value) {
+    if (!isRecord(entry)) {
+      continue
+    }
+    const { id, deviceName, verificationCode, requestedAt, expiresAt } = entry
+    if (
+      typeof id !== 'string' ||
+      typeof deviceName !== 'string' ||
+      typeof verificationCode !== 'string' ||
+      typeof requestedAt !== 'number' ||
+      typeof expiresAt !== 'number'
+    ) {
+      continue
+    }
+    result.push({ id, deviceName, verificationCode, requestedAt, expiresAt })
+  }
+  return result
 }
 
 export function emptySakerMobileStatus(
@@ -109,14 +197,16 @@ export function emptySakerMobileStatus(
       state: state === 'starting' ? 'starting' : 'stopped',
       error: null,
       attempt: 0,
-      url: null
+      url: null,
+      protected: false
     },
     saker: { connected: false, error: null, sessionCount: 0, projectCount: 0 },
     links: { public: null, local: null, lan: [] },
     primaryUrl: null,
     qrDataUrl: null,
     localPanelUrl: null,
-    startedAt: null
+    startedAt: null,
+    security: { authorizedEmail: '', maxDevices: 1, deviceCount: 0, pendingPairings: [] }
   }
 }
 
@@ -129,6 +219,7 @@ export function mapSakerMobilePanelInfo(
   const lanLinks = Array.isArray(info.links?.lan)
     ? info.links.lan.filter((entry): entry is string => typeof entry === 'string')
     : []
+  const security = info.security
   return {
     state: 'running',
     error: null,
@@ -137,7 +228,8 @@ export function mapSakerMobilePanelInfo(
       state: typeof info.tunnel?.state === 'string' ? info.tunnel.state : 'starting',
       error: typeof info.tunnel?.error === 'string' ? info.tunnel.error : null,
       attempt: typeof info.tunnel?.attempt === 'number' ? info.tunnel.attempt : 0,
-      url: typeof info.tunnel?.url === 'string' ? info.tunnel.url : null
+      url: typeof info.tunnel?.url === 'string' ? info.tunnel.url : null,
+      protected: info.tunnel?.protected === true
     },
     saker: {
       connected: info.saker?.connected === true,
@@ -149,7 +241,14 @@ export function mapSakerMobilePanelInfo(
     primaryUrl: typeof info.primaryUrl === 'string' ? info.primaryUrl : null,
     qrDataUrl: typeof info.qrDataUrl === 'string' ? info.qrDataUrl : null,
     localPanelUrl: typeof info.localPanelUrl === 'string' ? info.localPanelUrl : null,
-    startedAt: typeof info.startedAt === 'number' ? info.startedAt : startedAtFallback
+    startedAt: typeof info.startedAt === 'number' ? info.startedAt : startedAtFallback,
+    security: {
+      authorizedEmail:
+        typeof security?.authorizedEmail === 'string' ? security.authorizedEmail : '',
+      maxDevices: typeof security?.maxDevices === 'number' ? security.maxDevices : 1,
+      deviceCount: typeof security?.deviceCount === 'number' ? security.deviceCount : 0,
+      pendingPairings: mapPendingPairings(security?.pendingPairings)
+    }
   }
 }
 
@@ -192,14 +291,30 @@ async function loadPocketModule<T>(root: string, relativePath: string): Promise<
 }
 
 export async function loadSakerPocketModules(root: string): Promise<SakerPocketModules> {
-  const [config, webModule, runtimeModule, stateModule, actionsModule, tunnelModule] =
-    await Promise.all([
-      loadPocketModule<PocketConfigModule>(root, 'lib/config.mjs'),
-      loadPocketModule<PocketWebServerModule>(root, 'lib/web-server.mjs'),
-      loadPocketModule<PocketRuntimeClientModule>(root, 'lib/runtime-client.mjs'),
-      loadPocketModule<PocketStateServiceModule>(root, 'lib/state.mjs'),
-      loadPocketModule<PocketChatActionsModule>(root, 'lib/chat-actions.mjs'),
-      loadPocketModule<PocketTunnelModule>(root, 'lib/tunnel.mjs')
-    ])
-  return { config, webModule, runtimeModule, stateModule, actionsModule, tunnelModule }
+  const [
+    config,
+    webModule,
+    runtimeModule,
+    stateModule,
+    actionsModule,
+    tunnelModule,
+    securityModule
+  ] = await Promise.all([
+    loadPocketModule<PocketConfigModule>(root, 'lib/config.mjs'),
+    loadPocketModule<PocketWebServerModule>(root, 'lib/web-server.mjs'),
+    loadPocketModule<PocketRuntimeClientModule>(root, 'lib/runtime-client.mjs'),
+    loadPocketModule<PocketStateServiceModule>(root, 'lib/state.mjs'),
+    loadPocketModule<PocketChatActionsModule>(root, 'lib/chat-actions.mjs'),
+    loadPocketModule<PocketTunnelModule>(root, 'lib/tunnel.mjs'),
+    loadPocketModule<PocketRemoteSecurityModule>(root, 'lib/remote-security.mjs')
+  ])
+  return {
+    config,
+    webModule,
+    runtimeModule,
+    stateModule,
+    actionsModule,
+    tunnelModule,
+    securityModule
+  }
 }

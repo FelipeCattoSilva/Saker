@@ -1,10 +1,16 @@
 import {
   ApiError,
   apiRequest,
-  bootstrapTokenFromLocation,
-  clearStoredToken,
-  parseTokenInput,
-  setStoredToken
+  authenticateStoredDevice,
+  clearDeviceCredentials,
+  consumePairingInviteFromLocation,
+  finishPairingRequest,
+  getCurrentSession,
+  getPairingStatus,
+  loadDeviceCredentials,
+  parsePairingInviteInput,
+  refreshCurrentSession,
+  startPairingRequest
 } from './api.js'
 import {
   activityTail,
@@ -46,7 +52,12 @@ const ICONS = {
 }
 
 const app = {
-  token: '',
+  authenticated: false,
+  session: null,
+  permissions: [],
+  device: null,
+  sessionExpiresAt: 0,
+  bootRetryTimer: null,
   view: 'boot',
   route: { name: 'home' },
   pairingBusy: false,
@@ -147,8 +158,25 @@ function registerServiceWorker() {
 
 /* ---------------- Pairing ---------------- */
 
+let pairingPending = null
+let reauthInFlight = null
+
+function isPairingView() {
+  return app.view === 'pairing' || app.view === 'pairing-pending'
+}
+
+function clearPairingPending() {
+  if (pairingPending?.timer) {
+    clearTimeout(pairingPending.timer)
+  }
+  pairingPending = null
+}
+
 function renderPairing(message = '') {
   clearTimeout(app.pollTimer)
+  clearTimeout(app.bootRetryTimer)
+  app.bootRetryTimer = null
+  clearPairingPending()
   app.view = 'pairing'
   app.route = { name: 'home' }
   app.serverState = null
@@ -165,7 +193,7 @@ function renderPairing(message = '') {
           <p class="pairing-subtitle">Seus projetos e chats do Saker no celular.</p>
         </div>
         <form id="pairing-form" autocomplete="off" novalidate>
-          <label class="field-label" for="pairing-input">Link ou código de acesso</label>
+          <label class="field-label" for="pairing-input">Link temporário de pareamento</label>
           <input
             id="pairing-input"
             class="text-input"
@@ -174,21 +202,56 @@ function renderPairing(message = '') {
             autocapitalize="off"
             autocorrect="off"
             spellcheck="false"
-            placeholder="Cole o link do painel"
+            placeholder="Cole o link temporário gerado no PC"
             aria-describedby="pairing-error"
           />
           <p id="pairing-error" class="form-error" role="alert" ${message ? '' : 'hidden'} style="margin-top: 8px">${escapeHtml(message)}</p>
-          <button type="submit" id="pairing-submit" class="primary-button" style="width: 100%; margin-top: 12px">Conectar</button>
+          <button type="submit" id="pairing-submit" class="primary-button" style="width: 100%; margin-top: 12px">Solicitar pareamento</button>
         </form>
         <div class="pairing-help">
           <ol>
-            <li>No PC, rode o atalho <strong>Abrir Saker no Celular</strong>.</li>
-            <li>Escaneie o QR code do painel ou copie o link.</li>
-            <li>Abra o link direto no navegador, ou cole aqui.</li>
+            <li>No PC, abra o <strong>Saker</strong> e clique em <strong>Mobile</strong>.</li>
+            <li>Escaneie o QR code temporário exibido no desktop.</li>
+            <li>Compare o código no celular com o do PC e aprove o dispositivo no Saker.</li>
           </ol>
+          <p>O QR code é de uso único e expira em poucos minutos. Conhecer o link não dá acesso aos seus chats.</p>
         </div>
       </div>
     </div>`
+}
+
+function renderPairingPending(code) {
+  clearTimeout(app.pollTimer)
+  app.view = 'pairing-pending'
+  app.serverState = null
+  app.chat = null
+  document.title = 'Saker Pocket'
+  appRoot.innerHTML = `
+    <div class="pairing-view" data-view="pairing-pending">
+      <div class="pairing-card">
+        <div class="brand-lockup">
+          <img class="brand-icon" src="/icons/icon-192.png" alt="" />
+        </div>
+        <div>
+          <h1 class="pairing-title">Confirme no PC</h1>
+          <p class="pairing-subtitle">Abra o Saker no computador e aprove este dispositivo somente se o código abaixo for o mesmo exibido lá.</p>
+        </div>
+        <div class="pairing-code" role="status" aria-label="Código de verificação do pareamento">${escapeHtml(code)}</div>
+        <p id="pairing-pending-status" class="pairing-help">Aguardando aprovação no Saker…</p>
+        <button type="button" id="pairing-cancel" class="primary-button" style="width: 100%">Cancelar</button>
+      </div>
+    </div>`
+  document.getElementById('pairing-cancel')?.addEventListener('click', () => {
+    const pending = pairingPending
+    clearPairingPending()
+    if (pending) {
+      void apiRequest('/api/pair/cancel', {
+        method: 'POST',
+        body: { requestId: pending.requestId, pollSecret: pending.pollSecret }
+      }).catch(() => undefined)
+    }
+    renderPairing()
+  })
 }
 
 function showPairingError(message) {
@@ -200,61 +263,242 @@ function showPairingError(message) {
   errorEl.hidden = false
 }
 
+function setPairingPendingStatus(message) {
+  const element = document.getElementById('pairing-pending-status')
+  if (element) {
+    element.textContent = message
+  }
+}
+
+function schedulePairingPoll(delay = 1500) {
+  if (!pairingPending) {
+    return
+  }
+  if (pairingPending.timer) {
+    clearTimeout(pairingPending.timer)
+  }
+  pairingPending.timer = setTimeout(() => {
+    void pollPairingStatus()
+  }, delay)
+}
+
+async function pollPairingStatus() {
+  const pending = pairingPending
+  if (!pending || app.view !== 'pairing-pending') {
+    return
+  }
+  if (Date.now() > pending.expiresAt) {
+    clearPairingPending()
+    renderPairing('O QR code temporário expirou. Gere outro no PC.')
+    return
+  }
+  try {
+    const result = await getPairingStatus(pending.requestId, pending.pollSecret)
+    if (pairingPending !== pending) {
+      return
+    }
+    if (result.status === 'approved' && typeof result.deviceId === 'string') {
+      clearPairingPending()
+      try {
+        const completed = await finishPairingRequest({
+          deviceId: result.deviceId,
+          privateKey: pending.privateKey
+        })
+        applyAuth(completed.auth)
+        void openAuthenticatedApp()
+      } catch (error) {
+        renderPairing(
+          error instanceof Error ? error.message : 'Não consegui ativar este dispositivo.'
+        )
+      }
+      return
+    }
+    if (result.status === 'rejected') {
+      clearPairingPending()
+      renderPairing('O pedido de pareamento foi rejeitado no PC.')
+      return
+    }
+    if (result.status === 'expired') {
+      clearPairingPending()
+      renderPairing('O QR code temporário expirou. Gere outro no PC.')
+      return
+    }
+    setPairingPendingStatus('Aguardando aprovação no Saker…')
+    schedulePairingPoll(1400)
+  } catch (error) {
+    if (pairingPending !== pending) {
+      return
+    }
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
+      clearPairingPending()
+      renderPairing(error.message || 'Não consegui continuar o pareamento.')
+      return
+    }
+    setPairingPendingStatus('Sem conexão. Tentando consultar a aprovação novamente…')
+    schedulePairingPoll(2200)
+  }
+}
+
+async function startPairingFlow(inviteToken) {
+  clearPairingPending()
+  try {
+    const response = await startPairingRequest(inviteToken, 'Celular')
+    pairingPending = {
+      requestId: response.requestId,
+      pollSecret: response.pollSecret,
+      privateKey: response.privateKey,
+      expiresAt: Number(response.expiresAt) || Date.now() + 300000,
+      timer: null
+    }
+    renderPairingPending(response.verificationCode)
+    schedulePairingPoll(1400)
+  } catch (error) {
+    renderPairing(error instanceof Error ? error.message : 'Não consegui iniciar o pareamento.')
+  }
+}
+
 async function submitPairingForm() {
   const input = document.getElementById('pairing-input')
   const button = document.getElementById('pairing-submit')
   if (!input || app.pairingBusy) {
     return
   }
-  const token = parseTokenInput(input.value)
-  if (!token) {
-    showPairingError('Não reconheci esse link ou código. Copie o link completo do painel no PC.')
+  const invite = parsePairingInviteInput(input.value)
+  if (!invite) {
+    showPairingError('Não reconheci esse link temporário. Use o QR code atual do PC.')
     return
   }
   app.pairingBusy = true
   if (button) {
     button.disabled = true
-    button.textContent = 'Conectando…'
+    button.textContent = 'Solicitando…'
   }
   const errorEl = document.getElementById('pairing-error')
   if (errorEl) {
     errorEl.hidden = true
   }
   try {
-    const state = await apiRequest('/api/state', { token })
-    setStoredToken(token)
-    app.token = token
-    app.reachable = true
-    app.connectionError = null
-    applyState(state)
-    app.view = 'route'
-    app.route = parseRouteFromLocation()
-    renderRoute({ reset: true })
-    void refreshOnce()
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 401) {
-      showPairingError('Código inválido ou expirado. Use o link mais recente gerado no PC.')
-    } else {
-      showPairingError(error instanceof Error ? error.message : 'Não consegui conectar agora.')
-    }
+    await startPairingFlow(invite)
   } finally {
     app.pairingBusy = false
     if (button && button.isConnected) {
       button.disabled = false
-      button.textContent = 'Conectar'
+      button.textContent = 'Solicitar pareamento'
     }
   }
 }
 
-function handleUnauthorized() {
-  clearStoredToken()
-  resetChatTransientState()
-  app.answeredPromptByHandle.clear()
-  app.token = ''
+function applyAuth(auth) {
+  app.authenticated = true
+  app.session = auth?.session ?? null
+  app.permissions = Array.isArray(auth?.permissions) ? auth.permissions : []
+  app.device = auth?.device ?? null
+  app.sessionExpiresAt = Number(auth?.session?.expiresAt) || 0
+  app.reachable = true
+  app.connectionError = null
+}
+
+function resetAuthenticatedState() {
+  app.authenticated = false
+  app.session = null
+  app.permissions = []
+  app.device = null
+  app.sessionExpiresAt = 0
   app.serverState = null
   app.screen = null
   app.chat = null
-  renderPairing('Seu acesso expirou ou foi trocado. Use o link mais recente do painel.')
+  app.route = { name: 'home' }
+  app.view = 'boot'
+}
+
+function scheduleBootRetry(delay = 2400) {
+  clearTimeout(app.bootRetryTimer)
+  app.bootRetryTimer = setTimeout(() => {
+    app.bootRetryTimer = null
+    void boot()
+  }, delay)
+}
+
+async function recoverFromUnauthorized({ reason = '' } = {}) {
+  if (reauthInFlight) {
+    return reauthInFlight
+  }
+  reauthInFlight = (async () => {
+    clearTimeout(app.pollTimer)
+    clearTimeout(app.bootRetryTimer)
+    app.bootRetryTimer = null
+    let stored = null
+    try {
+      stored = await loadDeviceCredentials()
+    } catch {
+      stored = null
+    }
+    if (stored) {
+      try {
+        const authenticated = await authenticateStoredDevice()
+        if (authenticated) {
+          applyAuth(authenticated.auth)
+          resetChatTransientState()
+          app.answeredPromptByHandle.clear()
+          if (app.view === 'route') {
+            schedulePoll(700)
+            return true
+          }
+          await openAuthenticatedApp()
+          return true
+        }
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          await clearDeviceCredentials()
+        } else if (error instanceof ApiError && error.status === 0) {
+          app.reachable = false
+          app.connectionError = error.message
+          renderPairing('Sem conexão com o Saker Pocket. Tentando reconectar…')
+          scheduleBootRetry()
+          return false
+        }
+      }
+    }
+    resetAuthenticatedState()
+    resetChatTransientState()
+    app.answeredPromptByHandle.clear()
+    renderPairing(reason || 'Seu acesso expirou ou foi encerrado. Use um novo QR code no PC.')
+    return false
+  })()
+  try {
+    return await reauthInFlight
+  } finally {
+    reauthInFlight = null
+  }
+}
+
+function handleUnauthorized() {
+  void recoverFromUnauthorized({ reason: 'Sua sessão expirou ou foi encerrada.' })
+}
+
+async function openAuthenticatedApp() {
+  app.view = 'route'
+  app.route = parseRouteFromLocation()
+  try {
+    const state = await apiRequest('/api/state')
+    applyState(state)
+    app.reachable = true
+    app.connectionError = null
+    app.view = 'route'
+    renderRoute({ reset: true })
+    schedulePoll(900)
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 401) {
+      await recoverFromUnauthorized({ reason: 'Sua sessão expirou ou foi encerrada.' })
+      return
+    }
+    app.reachable = false
+    app.connectionError = error instanceof Error ? error.message : 'Sem conexão.'
+    app.view = 'route'
+    app.route = parseRouteFromLocation()
+    renderRoute({ reset: true })
+    schedulePoll(1800)
+  }
 }
 
 /* ---------------- State & polling ---------------- */
@@ -265,7 +509,7 @@ function applyState(state) {
 
 function schedulePoll(delay = app.reachable ? 1300 : 2200) {
   clearTimeout(app.pollTimer)
-  if (app.view === 'pairing' || document.hidden) {
+  if (app.view !== 'route' || document.hidden) {
     return
   }
   app.pollTimer = setTimeout(() => {
@@ -331,7 +575,7 @@ function mergeTranscriptPage(previous, page) {
 }
 
 async function refreshOnce() {
-  if (!app.token || app.view === 'pairing') {
+  if (!app.authenticated || app.view !== 'route') {
     return
   }
   if (app.refreshing || document.hidden) {
@@ -341,15 +585,25 @@ async function refreshOnce() {
   const route = app.route
   const screenHandle = route.name === 'chat' && app.chat === route.handle ? route.handle : null
   try {
-    const statePromise = apiRequest('/api/state', { token: app.token })
+    if (app.sessionExpiresAt && Date.now() > app.sessionExpiresAt - 5 * 60 * 1000) {
+      try {
+        const refreshed = await refreshCurrentSession()
+        applyAuth(refreshed)
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          await recoverFromUnauthorized({ reason: 'Sua sessão expirou. Reconectando…' })
+          return
+        }
+      }
+    }
+    const statePromise = apiRequest('/api/state')
     const screenPromise = screenHandle
-      ? apiRequest(`/api/chats/${encodeURIComponent(screenHandle)}/screen`, {
-          token: app.token
-        }).catch((error) => ({ __screenError: error }))
+      ? apiRequest(`/api/chats/${encodeURIComponent(screenHandle)}/screen`).catch((error) => ({
+          __screenError: error
+        }))
       : Promise.resolve(null)
     const transcriptPromise = screenHandle
       ? apiRequest(`/api/chats/${encodeURIComponent(screenHandle)}/transcript?limit=40`, {
-          token: app.token,
           timeoutMs: 20000
         }).catch((error) => ({ __transcriptError: error }))
       : Promise.resolve(null)
@@ -389,7 +643,7 @@ async function refreshOnce() {
     }
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
-      handleUnauthorized()
+      await recoverFromUnauthorized({ reason: 'Sua sessão expirou ou foi encerrada.' })
       return
     }
     app.reachable = false
@@ -398,8 +652,6 @@ async function refreshOnce() {
     app.refreshing = false
     if (app.view === 'route') {
       updateCurrentView()
-    }
-    if (app.view !== 'pairing') {
       schedulePoll()
     }
   }
@@ -528,7 +780,7 @@ function renderRoute() {
 }
 
 function handleRouteChange() {
-  if (app.view === 'pairing' || app.view === 'boot') {
+  if (isPairingView() || app.view === 'boot') {
     return
   }
   app.view = 'route'
@@ -2042,7 +2294,6 @@ async function submitPromptAnswer(payload) {
     await apiRequest(`/api/chats/${encodeURIComponent(handle)}/prompt`, {
       method: 'POST',
       body: { promptId, ...payload },
-      token: app.token,
       timeoutMs: 60000
     })
     app.answeredPromptByHandle.set(handle, promptId)
@@ -2151,7 +2402,6 @@ async function deleteTranscriptMessage(messageId) {
     await apiRequest(`/api/chats/${encodeURIComponent(handle)}/transcript/hide`, {
       method: 'POST',
       body: { messageId },
-      token: app.token,
       timeoutMs: 15000
     })
     if (app.chat === handle && app.transcript === transcript) {
@@ -2196,7 +2446,7 @@ async function loadOlderTranscript() {
   try {
     const response = await apiRequest(
       `/api/chats/${encodeURIComponent(handle)}/transcript?limit=40&beforeOffset=${targetTranscript.beforeOffset}`,
-      { token: app.token, timeoutMs: 30000 }
+      { timeoutMs: 30000 }
     )
     if (app.chat !== handle || app.transcript !== targetTranscript) {
       return
@@ -2588,7 +2838,6 @@ async function attachImages(files) {
         const response = await apiRequest(`/api/chats/${encodeURIComponent(handle)}/image`, {
           method: 'POST',
           body: { base64: prepared.base64, fileName: prepared.fileName },
-          token: app.token,
           timeoutMs: 120000
         })
         if (app.chat !== handle) {
@@ -2661,7 +2910,6 @@ async function removeAttachment(attachmentId) {
     await apiRequest(`/api/chats/${encodeURIComponent(handle)}/attachments`, {
       method: 'POST',
       body: { attachmentIds: remainingIds },
-      token: app.token,
       timeoutMs: 30000
     })
     if (app.chat !== handle) {
@@ -2805,13 +3053,11 @@ async function sendCurrentMessage() {
       ? apiRequest(`/api/chats/${encodeURIComponent(handle)}/message`, {
           method: 'POST',
           body: { text },
-          token: app.token,
           timeoutMs: 22000
         })
       : apiRequest(`/api/chats/${encodeURIComponent(handle)}/submit`, {
           method: 'POST',
           body: {},
-          token: app.token,
           timeoutMs: 22000
         }))
     if (app.chat === handle) {
@@ -2862,8 +3108,7 @@ async function interruptCurrent() {
   try {
     await apiRequest(`/api/chats/${encodeURIComponent(handle)}/interrupt`, {
       method: 'POST',
-      body: {},
-      token: app.token
+      body: {}
     })
     showToast('Interrupção enviada')
     refreshSoon()
@@ -3167,32 +3412,41 @@ window.addEventListener('online', () => {
 
 async function boot() {
   registerServiceWorker()
-  app.token = bootstrapTokenFromLocation()
-  if (!app.token) {
+  clearTimeout(app.bootRetryTimer)
+  app.bootRetryTimer = null
+  const invite = consumePairingInviteFromLocation()
+  if (invite) {
+    renderPairing('Preparando o pareamento seguro…')
+    await startPairingFlow(invite)
+    return
+  }
+  let stored = null
+  try {
+    stored = await loadDeviceCredentials()
+  } catch {
+    stored = null
+  }
+  if (!stored) {
     renderPairing()
     return
   }
   try {
-    const state = await apiRequest('/api/state', { token: app.token })
-    applyState(state)
-    app.reachable = true
-    app.view = 'route'
-    app.route = parseRouteFromLocation()
-    renderRoute({ reset: true })
-    schedulePoll(900)
+    const session = await getCurrentSession()
+    applyAuth(session)
+    await openAuthenticatedApp()
   } catch (error) {
-    if (error instanceof ApiError && error.status === 401) {
-      clearStoredToken()
-      app.token = ''
-      renderPairing('Código de acesso inválido. Use o link mais recente do painel.')
+    if (error instanceof ApiError && error.status === 0) {
+      renderPairing('Sem conexão com o Saker Pocket. Tentando reconectar…')
+      scheduleBootRetry()
       return
     }
-    app.reachable = false
-    app.connectionError = error instanceof Error ? error.message : 'Sem conexão.'
-    app.view = 'route'
-    app.route = parseRouteFromLocation()
-    renderRoute({ reset: true })
-    schedulePoll(1800)
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+      await recoverFromUnauthorized({ reason: 'Sua sessão expirou. Reconectando…' })
+      return
+    }
+    await recoverFromUnauthorized({
+      reason: 'Não consegui validar este dispositivo. Pareie novamente se necessário.'
+    })
   }
 }
 

@@ -1,5 +1,6 @@
 import { DeveloperPermissionsPane } from '../developer-permissions/DeveloperPermissionsPane'
 import { PrivacyPane } from '../privacy/PrivacyPane'
+import { SakerRemoteSecuritySettingsSection } from '../security/SakerRemoteSecuritySettingsSection'
 import { RuntimeEnvironmentsPane } from '../runtime-environments/catalog/RuntimeEnvironmentsPane'
 import { RuntimeServersHeaderActions } from '../runtime-environments/runtime-servers-header-actions'
 import { RuntimeServersPageProvider } from '../runtime-environments/runtime-servers-page-context'
@@ -115,4 +116,26 @@ export function renderPrivacySettingsSection(
       {view.isSectionMounted('privacy') ? <PrivacyPane settings={model.settings} /> : null}
     </SettingsSection>
   )
+}
+
+export function renderSakerRemoteSecuritySettingsSection(
+  context: SettingsRenderContext,
+  t: Translate = translate
+): React.JSX.Element | null {
+  const { model, navigation, view } = context
+  return model.showDesktopOnlySettings ? (
+    <SettingsSection
+      id="saker-remote-security"
+      title={t('settings.security.remote.title', 'Segurança remota')}
+      description={t(
+        'settings.security.remote.description',
+        'Pareamento de dispositivos, túnel protegido, sessões e bloqueio de emergência do Saker Mobile.'
+      )}
+      searchEntries={navigation.getSectionSearchEntries('saker-remote-security')}
+    >
+      {view.isSectionMounted('saker-remote-security') ? (
+        <SakerRemoteSecuritySettingsSection />
+      ) : null}
+    </SettingsSection>
+  ) : null
 }

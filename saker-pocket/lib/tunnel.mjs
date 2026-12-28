@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import {
   chmodSync,
   createWriteStream,
@@ -17,6 +17,63 @@ const DOWNLOAD_BASE = 'https://github.com/cloudflare/cloudflared/releases/latest
 const URL_PATTERN = /https:\/\/[a-z0-9][a-z0-9-]*\.trycloudflare\.com/gi
 const START_TIMEOUT_MS = 35000
 const MAX_ATTEMPTS = 5
+const MONITOR_INTERVAL_MS = 30_000
+const MONITOR_FAILURE_LIMIT = 2
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const supportCache = new Map()
+
+export function normalizeAllowedEmail(value) {
+  return typeof value === 'string' ? value.trim().toLowerCase() : ''
+}
+
+export function isValidAllowedEmail(value) {
+  const email = normalizeAllowedEmail(value)
+  return email.length > 0 && email.length <= 254 && EMAIL_PATTERN.test(email)
+}
+
+export function buildCloudflaredTunnelArgs(port, allowedEmail) {
+  return [
+    '--no-autoupdate',
+    '--loglevel',
+    'info',
+    'tunnel',
+    '--url',
+    `http://127.0.0.1:${port}`,
+    '--allowed-mail',
+    normalizeAllowedEmail(allowedEmail)
+  ]
+}
+
+export function cloudflaredSupportsAllowedMail(binary) {
+  if (supportCache.has(binary)) {
+    return supportCache.get(binary)
+  }
+  let supported = false
+  try {
+    const result = spawnSync(binary, ['tunnel', '--help'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 8000,
+      maxBuffer: 2 * 1024 * 1024
+    })
+    const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`
+    supported = result.status === 0 && output.includes('--allowed-mail')
+  } catch {
+    supported = false
+  }
+  supportCache.set(binary, supported)
+  return supported
+}
+
+export function sanitizeTunnelDetail(text) {
+  return String(text ?? '')
+    .replace(/https?:\/\/\S+/gi, '[endereço]')
+    .replace(/\b\S+@\S+\b/g, '[e-mail]')
+    .replace(/[A-Za-z0-9_-]{32,}/g, '[token]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 220)
+}
 
 function cloudflaredAsset() {
   const { platform, arch } = process
@@ -91,23 +148,88 @@ export async function ensureCloudflared({ explicitPath = null, log = () => {} } 
 }
 
 export class QuickTunnel {
-  constructor({ port, log = () => {}, explicitPath = null }) {
+  constructor({
+    port,
+    log = () => {},
+    explicitPath = null,
+    getAllowedEmail = null,
+    allowedEmail = ''
+  }) {
     this.port = port
     this.log = log
     this.explicitPath = explicitPath
+    this.getAllowedEmail = getAllowedEmail ?? (() => allowedEmail)
     this.child = null
     this.stopping = false
     this.attempts = 0
     this.restartTimer = null
     this.startTimer = null
+    this.monitorTimer = null
+    this.monitorFailures = 0
+    this.monitorIntervalMs = MONITOR_INTERVAL_MS
     this.listeners = new Set()
     this.status = {
       enabled: true,
       state: 'starting',
       url: null,
       error: null,
-      attempt: 0
+      attempt: 0,
+      protected: false
     }
+  }
+
+  currentAllowedEmail() {
+    return normalizeAllowedEmail(this.getAllowedEmail())
+  }
+
+  clearMonitor() {
+    if (this.monitorTimer) {
+      clearTimeout(this.monitorTimer)
+      this.monitorTimer = null
+    }
+    this.monitorFailures = 0
+  }
+
+  startMonitor(url) {
+    this.clearMonitor()
+    const check = async () => {
+      if (this.stopping || this.status.state !== 'running' || this.status.url !== url) {
+        return
+      }
+      try {
+        const base = /^https:\/\//i.test(url) ? url.replace(/\/+$/, '') : `https://${url}`
+        await fetch(`${base}/api/health`, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(8000)
+        })
+        if (this.status.url === url) {
+          this.monitorFailures = 0
+        }
+      } catch {
+        if (this.status.url === url && this.status.state === 'running') {
+          this.monitorFailures += 1
+          if (this.monitorFailures >= MONITOR_FAILURE_LIMIT) {
+            const child = this.child
+            this.child = null
+            try {
+              child?.kill()
+            } catch {
+              // ignore
+            }
+            this.handleFailure('O túnel perdeu a conexão com a Cloudflare.')
+            return
+          }
+        }
+      }
+      if (this.stopping || this.status.state !== 'running' || this.status.url !== url) {
+        return
+      }
+      this.monitorTimer = setTimeout(() => void check(), this.monitorIntervalMs)
+      this.monitorTimer.unref?.()
+    }
+    this.monitorTimer = setTimeout(() => void check(), this.monitorIntervalMs)
+    this.monitorTimer.unref?.()
   }
 
   onChange(listener) {
@@ -135,6 +257,17 @@ export class QuickTunnel {
 
   async launch() {
     this.stopping = false
+    const allowedEmail = this.currentAllowedEmail()
+    if (!isValidAllowedEmail(allowedEmail)) {
+      this.setStatus({
+        state: 'error',
+        url: null,
+        error:
+          'Configure um e-mail autorizado nas configurações do Saker antes de abrir o túnel protegido.',
+        protected: false
+      })
+      return
+    }
     try {
       const binary = await ensureCloudflared({
         explicitPath: this.explicitPath,
@@ -143,35 +276,43 @@ export class QuickTunnel {
       if (this.stopping) {
         return
       }
-      this.spawnCloudflared(binary)
+      if (!cloudflaredSupportsAllowedMail(binary)) {
+        this.setStatus({
+          state: 'error',
+          url: null,
+          error:
+            'A versão instalada do cloudflared não suporta túnel Quick protegido com --allowed-mail. Atualize o cloudflared e tente novamente.',
+          protected: false
+        })
+        return
+      }
+      this.spawnCloudflared(binary, allowedEmail)
     } catch (error) {
       this.setStatus({
         state: 'error',
         url: null,
-        error: error instanceof Error ? error.message : String(error)
+        error: error instanceof Error ? error.message : String(error),
+        protected: false
       })
     }
   }
 
-  spawnCloudflared(binary) {
+  spawnCloudflared(binary, allowedEmail) {
     this.attempts += 1
     this.setStatus({
       state: 'starting',
       url: null,
       error: null,
-      attempt: this.attempts
+      attempt: this.attempts,
+      protected: true
     })
     mkdirSync(DATA_DIR, { recursive: true })
     let child
     try {
-      child = spawn(
-        binary,
-        ['--no-autoupdate', 'tunnel', '--url', `http://127.0.0.1:${this.port}`],
-        {
-          stdio: ['ignore', 'pipe', 'pipe'],
-          windowsHide: true
-        }
-      )
+      child = spawn(binary, buildCloudflaredTunnelArgs(this.port, allowedEmail), {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true
+      })
     } catch (error) {
       this.handleFailure(error instanceof Error ? error.message : String(error))
       return
@@ -194,12 +335,29 @@ export class QuickTunnel {
       for (const match of matches) {
         const url = match.toLowerCase()
         if (found) {
+          if (url !== this.status.url && this.child === child) {
+            this.setStatus({
+              state: 'running',
+              url,
+              error: null,
+              protected: true,
+              attempt: this.status.attempt
+            })
+            this.startMonitor(url)
+          }
           continue
         }
         found = true
         this.clearStartTimer()
         this.attempts = 0
-        this.setStatus({ state: 'running', url, error: null, attempt: this.status.attempt })
+        this.setStatus({
+          state: 'running',
+          url,
+          error: null,
+          protected: true,
+          attempt: this.status.attempt
+        })
+        this.startMonitor(url)
       }
     }
     child.stdout?.on('data', (chunk) => scan(chunk, 'out'))
@@ -216,12 +374,12 @@ export class QuickTunnel {
       }
       this.child = null
       this.clearStartTimer()
-      const detail = [...stderrBuffer.trim().split('\n'), ...stdoutBuffer.trim().split('\n')]
-        .filter(Boolean)
-        .slice(-2)
-        .join(' ')
-        .replace(/\s+/g, ' ')
-        .slice(0, 220)
+      const detail = sanitizeTunnelDetail(
+        [...stderrBuffer.trim().split('\n'), ...stdoutBuffer.trim().split('\n')]
+          .filter(Boolean)
+          .slice(-2)
+          .join(' ')
+      )
       this.handleFailure(
         `cloudflared encerrou (${code ?? signal ?? 'sem código'})${detail ? `: ${detail}` : ''}`
       )
@@ -248,19 +406,25 @@ export class QuickTunnel {
 
   handleFailure(message) {
     this.clearStartTimer()
+    this.clearMonitor()
     if (this.stopping) {
       return
     }
     this.child = null
+    const safeMessage = sanitizeTunnelDetail(message)
+    if (this.attempts < 1) {
+      this.attempts = 1
+    }
     if (this.attempts >= MAX_ATTEMPTS) {
-      this.setStatus({ state: 'error', url: null, error: message })
+      this.setStatus({ state: 'error', url: null, error: safeMessage, protected: false })
       return
     }
     const delayMs = Math.min(30000, 2500 * this.attempts)
     this.setStatus({
       state: 'starting',
       url: null,
-      error: `${message} Tentando de novo em ${Math.round(delayMs / 1000)}s...`
+      error: `${safeMessage} Tentando de novo em ${Math.round(delayMs / 1000)}s...`,
+      protected: true
     })
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null
@@ -274,6 +438,7 @@ export class QuickTunnel {
   async stop() {
     this.stopping = true
     this.clearStartTimer()
+    this.clearMonitor()
     if (this.restartTimer) {
       clearTimeout(this.restartTimer)
       this.restartTimer = null
@@ -287,6 +452,6 @@ export class QuickTunnel {
         // ignore
       }
     }
-    this.setStatus({ state: 'stopped', url: null, error: null })
+    this.setStatus({ state: 'stopped', url: null, error: null, protected: false })
   }
 }

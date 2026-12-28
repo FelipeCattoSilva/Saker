@@ -1,28 +1,17 @@
-import { ApiError, apiRequest, getStoredToken, setStoredToken } from './api.js'
+import { ApiError, apiRequest } from './api.js'
 
 const COPY_ICON =
   '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>'
 const CHECK_ICON =
   '<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>'
 
-function resolveToken() {
-  const hash = location.hash.replace(/^#/, '')
-  if (hash.startsWith('t=')) {
-    const fromHash = new URLSearchParams(hash).get('t')
-    if (fromHash) {
-      setStoredToken(fromHash)
-      history.replaceState(null, '', '/painel')
-      return fromHash
-    }
-  }
-  return getStoredToken()
-}
-
-const token = resolveToken()
 const root = document.getElementById('painel-root')
-let latestInfo = null
-let pollTimer = null
-let stopped = false
+const panelState = {
+  latestInfo: null,
+  pollTimer: null,
+  stopped: false,
+  actionBusy: false
+}
 
 function headerHtml() {
   return `
@@ -42,25 +31,27 @@ function headerHtml() {
 function renderMessage(title, message) {
   root.innerHTML = `${headerHtml()}
     <div class="panel-card">
-      <p class="panel-error">${title}</p>
-      <p class="panel-warning">${message}</p>
+      <p class="panel-error"></p>
+      <p class="panel-warning"></p>
     </div>`
+  root.querySelector('.panel-error').textContent = title
+  root.querySelector('.panel-warning').textContent = message
 }
 
 function renderSkeleton() {
   root.innerHTML = `${headerHtml()}
     <div class="panel-card">
       <div class="panel-qr-wrap" id="panel-qr-wrap">
-        <img id="panel-qr" alt="QR code para abrir o Saker Pocket no celular" hidden />
+        <img id="panel-qr" alt="QR code temporário para parear o celular" hidden />
         <div class="panel-qr-placeholder" id="panel-qr-placeholder">
           <span class="spinner"></span>
           <span>Carregando…</span>
         </div>
       </div>
       <div>
-        <p class="panel-section-label" id="panel-primary-label">Link para abrir no celular</p>
+        <p class="panel-section-label" id="panel-primary-label">QR code temporário de pareamento</p>
         <div class="panel-link-row">
-          <input id="panel-primary-input" class="panel-link-input" readonly aria-label="Link para abrir no celular" />
+          <input id="panel-primary-input" class="panel-link-input" readonly aria-label="Link temporário de pareamento" />
           <button type="button" class="panel-copy-button" id="panel-copy-primary" data-copy-target="panel-primary-input">
             ${COPY_ICON}<span>Copiar</span>
           </button>
@@ -68,12 +59,32 @@ function renderSkeleton() {
       </div>
       <p class="panel-warning" id="panel-primary-warning"></p>
     </div>
+    <div class="panel-card" id="panel-pairing-card" hidden>
+      <p class="panel-section-label">Novo dispositivo aguardando aprovação</p>
+      <p class="panel-warning">Confira se o código exibido no celular é exatamente este antes de aprovar.</p>
+      <div class="panel-approval-code" id="panel-pairing-code"></div>
+      <p class="panel-muted" id="panel-pairing-device"></p>
+      <div class="panel-actions">
+        <button type="button" class="primary-button" data-panel-action="approve-pairing">Aprovar dispositivo</button>
+        <button type="button" class="panel-copy-button" data-panel-action="reject-pairing">Rejeitar</button>
+      </div>
+      <p class="panel-error" id="panel-pairing-error" role="alert" hidden></p>
+    </div>
+    <div class="panel-card" id="panel-settings-card">
+      <p class="panel-section-label">E-mail autorizado no túnel protegido</p>
+      <p class="panel-muted">A Cloudflare exige login com este e-mail antes de chegar ao servidor. O pareamento do aparelho continua obrigatório.</p>
+      <div class="panel-link-row">
+        <input id="panel-email-input" class="panel-link-input" type="email" inputmode="email" autocomplete="email" placeholder="seu@email.com" aria-label="E-mail autorizado" />
+        <button type="button" class="panel-copy-button" id="panel-save-email">Salvar</button>
+      </div>
+      <p class="panel-muted" id="panel-settings-status" role="status"></p>
+    </div>
     <div class="panel-card">
       <p class="panel-section-label">Como usar</p>
       <ol class="panel-steps">
-        <li>Abra a câmera do celular e escaneie o QR code, ou abra o link no navegador do celular.</li>
+        <li>Configure o e-mail autorizado e escaneie o QR code temporário com a câmera do celular.</li>
+        <li>Confira no celular se o código exibido é o mesmo deste painel e aprove o dispositivo aqui.</li>
         <li>No celular, use “Adicionar à tela inicial” para abrir o Saker como um app.</li>
-        <li>Escolha um projeto e um chat para acompanhar ao vivo e enviar mensagens.</li>
       </ol>
     </div>
     <div class="panel-card">
@@ -96,13 +107,10 @@ function renderSkeleton() {
       </div>
       <p class="panel-muted" id="panel-detail-text"></p>
     </div>
-    <div class="panel-card" id="panel-alt-card" hidden>
-      <p class="panel-section-label">Outros endereços</p>
-      <div class="panel-alternates" id="panel-alternates"></div>
-    </div>
     <p class="panel-muted" id="panel-footnote">
-      Este link é secreto: quem tiver acesso a ele pode ler e enviar mensagens nos seus chats.
-      O endereço do túnel muda a cada reinício. Para trocar o código, rode novamente com --novo-token.
+      O QR code é temporário, de uso único e só autoriza um dispositivo após aprovação neste painel.
+      O endereço do túnel muda quando o Saker Pocket é reiniciado; nesse caso será necessário parear de novo.
+      Este painel só funciona neste computador.
     </p>`
 }
 
@@ -120,20 +128,67 @@ function setDot(id, tone) {
   }
 }
 
+function updatePairingCard(pending) {
+  const card = document.getElementById('panel-pairing-card')
+  if (!card) {
+    return
+  }
+  if (!pending) {
+    card.hidden = true
+    return
+  }
+  card.hidden = false
+  setText('panel-pairing-code', pending.verificationCode)
+  const device = document.getElementById('panel-pairing-device')
+  if (device) {
+    device.textContent = `${pending.deviceName} · pedido às ${new Date(pending.requestedAt).toLocaleTimeString('pt-BR')}`
+  }
+  const approve = card.querySelector('[data-panel-action="approve-pairing"]')
+  const reject = card.querySelector('[data-panel-action="reject-pairing"]')
+  if (approve) {
+    approve.dataset.requestId = pending.id
+    approve.disabled = panelState.actionBusy
+  }
+  if (reject) {
+    reject.dataset.requestId = pending.id
+    reject.disabled = panelState.actionBusy
+  }
+}
+
+function updateSettingsCard(info) {
+  const security = info.security ?? {}
+  const email = typeof security.authorizedEmail === 'string' ? security.authorizedEmail : ''
+  const input = document.getElementById('panel-email-input')
+  if (input && document.activeElement !== input && input.value !== email) {
+    input.value = email
+  }
+  const status = document.getElementById('panel-settings-status')
+  if (status && document.activeElement !== input) {
+    status.textContent = email
+      ? `E-mail autorizado: ${email}`
+      : 'Configure um e-mail para abrir o túnel protegido. Sem ele, o túnel não inicia.'
+  }
+}
+
 function updatePanel(info) {
-  latestInfo = info
+  panelState.latestInfo = info
   const publicLink = info.links?.public ?? null
-  const lanLinks = Array.isArray(info.links?.lan) ? info.links.lan : []
-  const phoneLink = publicLink || lanLinks[0] || null
-  const primaryLink = phoneLink || info.links?.local || info.primaryUrl
   const tunnel = info.tunnel ?? { enabled: false, state: 'disabled', error: null }
   const saker = info.saker ?? { connected: false, error: null, sessionCount: 0, projectCount: 0 }
+  const security = info.security ?? {}
+  const pending = Array.isArray(security.pendingPairings)
+    ? (security.pendingPairings[0] ?? null)
+    : null
+  const limitReached =
+    typeof security.deviceCount === 'number' &&
+    typeof security.maxDevices === 'number' &&
+    security.deviceCount >= security.maxDevices
 
   const qr = document.getElementById('panel-qr')
   const placeholder = document.getElementById('panel-qr-placeholder')
   if (qr && placeholder) {
     const wrap = document.getElementById('panel-qr-wrap')
-    if (phoneLink && info.qrDataUrl) {
+    if (publicLink && info.qrDataUrl) {
       if (qr.dataset.src !== info.qrDataUrl) {
         qr.src = info.qrDataUrl
         qr.dataset.src = info.qrDataUrl
@@ -153,98 +208,57 @@ function updatePanel(info) {
       const spinner = document.createElement('span')
       const text = document.createElement('span')
       if (tunnel.state === 'starting' || tunnel.state === 'running') {
-        spinner.className = 'spinner'
+        let message = 'Gerando QR code temporário…'
+        if (pending) {
+          message = 'Aguardando aprovação do novo dispositivo neste painel.'
+        } else if (limitReached) {
+          message =
+            'Limite de dispositivos atingido. Revogue um dispositivo no Saker antes de parear outro.'
+        }
+        if (tunnel.state === 'starting' && tunnel.error) {
+          text.textContent = tunnel.error
+        } else {
+          if (tunnel.state === 'starting') {
+            spinner.className = 'spinner'
+          }
+          text.textContent = message
+        }
         placeholder.removeAttribute('data-tone')
-        text.textContent = 'Iniciando o túnel HTTPS… O QR code aparece aqui em alguns segundos.'
         placeholder.append(spinner, text)
       } else if (tunnel.state === 'error') {
         placeholder.dataset.tone = 'error'
-        text.textContent = `Túnel indisponível: ${tunnel.error ?? 'erro desconhecido'}. Use --lan na mesma rede Wi-Fi ou tente novamente.`
+        text.textContent = `Túnel indisponível: ${tunnel.error ?? 'erro desconhecido'}.`
         placeholder.append(text)
       } else {
         placeholder.removeAttribute('data-tone')
-        text.textContent =
-          'Túnel desativado. Para abrir no celular, rode com --lan na mesma rede Wi-Fi ou remova --sem-tunel.'
+        text.textContent = 'Túnel desativado. Este painel local continua disponível neste PC.'
         placeholder.append(text)
       }
     }
   }
 
   const primaryInput = document.getElementById('panel-primary-input')
-  if (primaryInput && primaryInput.value !== primaryLink) {
-    primaryInput.value = primaryLink ?? ''
+  if (primaryInput && primaryInput.value !== (publicLink ?? '')) {
+    primaryInput.value = publicLink ?? ''
   }
   setText(
     'panel-primary-label',
-    publicLink
-      ? 'Link para abrir no celular'
-      : lanLinks[0]
-        ? 'Link na mesma rede Wi-Fi'
-        : tunnel.enabled && tunnel.state !== 'disabled'
-          ? 'Link local (o túnel ainda está iniciando)'
-          : 'Link neste PC'
+    publicLink ? 'Link temporário de pareamento (uso único)' : 'Sem QR code remoto ativo'
   )
   const primaryWarning = document.getElementById('panel-primary-warning')
   if (primaryWarning) {
     const warningText = publicLink
-      ? 'Funciona fora de casa pelo túnel HTTPS. O endereço muda quando o Saker Pocket é reiniciado.'
-      : tunnel.enabled && tunnel.state === 'starting' && !lanLinks[0]
-        ? 'Aguardando o túnel HTTPS. Este link local só abre neste PC.'
-        : lanLinks[0] && !publicLink
-          ? 'Funciona só em celulares na mesma rede Wi-Fi deste PC.'
-          : 'Sem túnel ativo. Este link só abre neste PC.'
+      ? 'O QR/link expira em poucos minutos e só autoriza o aparelho após aprovação neste painel.'
+      : tunnel.enabled && tunnel.state !== 'disabled'
+        ? 'O acesso remoto só é liberado com o túnel HTTPS protegido e aprovação presencial.'
+        : 'Use o painel local ou ative o túnel protegido com um e-mail autorizado.'
     if (primaryWarning.textContent !== warningText) {
       primaryWarning.textContent = warningText
     }
   }
 
-  const alternatives = []
-  if (publicLink) {
-    alternatives.push({ label: 'Neste PC', value: info.links.local })
-  }
-  if (lanLinks.length > 0) {
-    const rest = lanLinks[0] === primaryLink ? lanLinks.slice(1) : lanLinks
-    rest.forEach((link, index) => {
-      alternatives.push({ label: `Wi-Fi ${index + 1}`, value: link })
-    })
-    if (publicLink) {
-      alternatives.unshift({ label: 'Wi-Fi (mesma rede)', value: lanLinks[0] })
-    }
-  }
-  const altCard = document.getElementById('panel-alt-card')
-  const altWrap = document.getElementById('panel-alternates')
-  if (altCard && altWrap) {
-    const signature = JSON.stringify(alternatives)
-    if (altWrap.dataset.signature !== signature) {
-      altWrap.dataset.signature = signature
-      altWrap.replaceChildren()
-      for (const entry of alternatives) {
-        const row = document.createElement('div')
-        row.className = 'panel-alt-row'
-        const label = document.createElement('p')
-        label.className = 'panel-section-label'
-        label.textContent = entry.label
-        const linkRow = document.createElement('div')
-        linkRow.className = 'panel-link-row'
-        const input = document.createElement('input')
-        input.className = 'panel-link-input'
-        input.readOnly = true
-        input.value = entry.value
-        input.setAttribute('aria-label', entry.label)
-        const id = `panel-alt-${alternatives.indexOf(entry)}`
-        input.id = id
-        const button = document.createElement('button')
-        button.type = 'button'
-        button.className = 'panel-copy-button'
-        button.dataset.copyTarget = id
-        button.innerHTML = `${COPY_ICON}<span>Copiar</span>`
-        linkRow.append(input, button)
-        row.append(label, linkRow)
-        altWrap.append(row)
-      }
-    }
-    altCard.hidden = alternatives.length === 0
-  }
+  updatePairingCard(pending)
+  updateSettingsCard(info)
 
   setDot('panel-saker-dot', saker.connected ? 'online' : 'offline')
   setText(
@@ -255,7 +269,7 @@ function updatePanel(info) {
   )
   if (tunnel.state === 'running') {
     setDot('panel-tunnel-dot', 'online')
-    setText('panel-tunnel-value', 'Ativo')
+    setText('panel-tunnel-value', tunnel.protected ? 'Ativo e protegido' : 'Ativo sem proteção')
   } else if (tunnel.state === 'starting') {
     setDot('panel-tunnel-dot', 'working')
     setText('panel-tunnel-value', 'Iniciando')
@@ -274,15 +288,32 @@ function updatePanel(info) {
       : `Atualizado às ${new Date().toLocaleTimeString('pt-BR')}. Deixe a janela do Saker Pocket aberta.`
   setText('panel-detail-text', detailText)
 
-  const ready = saker.connected && phoneLink
+  const ready = saker.connected && publicLink && tunnel.protected
   setDot(
     'panel-top-dot',
     ready ? 'online' : tunnel.state === 'error' || !saker.connected ? 'offline' : 'working'
   )
   setText(
     'panel-top-text',
-    ready ? 'Pronto para usar' : saker.connected ? 'Aguardando túnel' : 'Aguardando Saker'
+    ready
+      ? 'Pronto para parear'
+      : pending
+        ? 'Aguardando aprovação'
+        : saker.connected
+          ? tunnel.protected
+            ? 'Aguardando pareamento'
+            : 'Aguardando túnel'
+          : 'Aguardando Saker'
   )
+}
+
+async function ensurePanelSession() {
+  try {
+    await apiRequest('/api/painel/session', { method: 'POST' })
+    return true
+  } catch {
+    return false
+  }
 }
 
 async function copyFromInput(input, button) {
@@ -312,7 +343,73 @@ async function copyFromInput(input, button) {
   }, 1600)
 }
 
+async function runPanelAction(action) {
+  if (panelState.actionBusy) {
+    return
+  }
+  const pending = panelState.latestInfo?.security?.pendingPairings?.[0] ?? null
+  if (!pending) {
+    return
+  }
+  const errorEl = document.getElementById('panel-pairing-error')
+  if (errorEl) {
+    errorEl.hidden = true
+  }
+  panelState.actionBusy = true
+  updatePairingCard(pending)
+  try {
+    await apiRequest(`/api/painel/pairing/${action === 'approve-pairing' ? 'approve' : 'reject'}`, {
+      method: 'POST',
+      body: { requestId: pending.id }
+    })
+    scheduleNext(300)
+  } catch (error) {
+    if (errorEl) {
+      errorEl.textContent = error instanceof Error ? error.message : 'Não consegui concluir a ação.'
+      errorEl.hidden = false
+    }
+  } finally {
+    panelState.actionBusy = false
+    updatePairingCard(panelState.latestInfo?.security?.pendingPairings?.[0] ?? null)
+  }
+}
+
+async function saveEmailSetting() {
+  const input = document.getElementById('panel-email-input')
+  const status = document.getElementById('panel-settings-status')
+  if (!input) {
+    return
+  }
+  const email = input.value.trim()
+  if (status) {
+    status.textContent = 'Salvando…'
+  }
+  try {
+    await apiRequest('/api/painel/settings', {
+      method: 'POST',
+      body: { authorizedEmail: email }
+    })
+    if (status) {
+      status.textContent = 'E-mail salvo. O túnel será reiniciado se necessário.'
+    }
+    scheduleNext(500)
+  } catch (error) {
+    if (status) {
+      status.textContent = error instanceof Error ? error.message : 'Não consegui salvar o e-mail.'
+    }
+  }
+}
+
 document.addEventListener('click', (event) => {
+  const actionButton = event.target.closest?.('[data-panel-action]')
+  if (actionButton) {
+    void runPanelAction(actionButton.dataset.panelAction)
+    return
+  }
+  if (event.target.closest?.('#panel-save-email')) {
+    void saveEmailSetting()
+    return
+  }
   const button = event.target.closest?.('[data-copy-target]')
   if (!button) {
     return
@@ -322,24 +419,30 @@ document.addEventListener('click', (event) => {
 })
 
 function scheduleNext(delay) {
-  if (stopped) {
+  if (panelState.stopped) {
     return
   }
-  clearTimeout(pollTimer)
-  pollTimer = setTimeout(() => void poll(), delay)
+  clearTimeout(panelState.pollTimer)
+  panelState.pollTimer = setTimeout(() => void poll(), delay)
 }
 
-async function poll() {
+async function poll(retriedSession = false) {
   try {
-    const info = await apiRequest('/api/painel-info', { token })
+    const info = await apiRequest('/api/painel-info')
     updatePanel(info)
     scheduleNext(2500)
   } catch (error) {
+    if (error instanceof ApiError && error.status === 401 && !retriedSession) {
+      if (await ensurePanelSession()) {
+        await poll(true)
+        return
+      }
+    }
     if (error instanceof ApiError && error.status === 401) {
-      stopped = true
+      panelState.stopped = true
       renderMessage(
-        'Código de acesso inválido.',
-        'O código deste painel não confere mais com o Saker Pocket em execução. Reinicie o Saker Pocket pelo atalho Abrir Saker no Celular para abrir o painel atualizado.'
+        'Sessão do painel expirada.',
+        'Recarregue esta página neste computador para abrir uma nova sessão local do painel.'
       )
       return
     }
@@ -351,7 +454,7 @@ async function poll() {
     if (pillDot) {
       pillDot.dataset.tone = 'working'
     }
-    if (!latestInfo) {
+    if (!panelState.latestInfo) {
       renderSkeleton()
       setText('panel-top-text', 'Reconectando…')
       setDot('panel-top-dot', 'working')
@@ -360,12 +463,17 @@ async function poll() {
   }
 }
 
-if (!token) {
-  renderMessage(
-    'Abra este painel pelo link do terminal.',
-    'O endereço do painel contém o código de acesso. Rode o atalho Abrir Saker no Celular novamente ou copie a linha "Painel com QR code" exibida no terminal.'
-  )
-} else {
+async function bootPanel() {
   renderSkeleton()
-  void poll()
+  if (!(await ensurePanelSession())) {
+    panelState.stopped = true
+    renderMessage(
+      'Não consegui abrir o painel local.',
+      'Abra o painel neste computador pelo endereço exibido no terminal do Saker Pocket.'
+    )
+    return
+  }
+  await poll()
 }
+
+void bootPanel()

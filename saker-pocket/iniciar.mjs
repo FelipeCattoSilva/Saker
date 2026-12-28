@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
-import { ACCESS_FILE, getLanAddresses, HELP_TEXT, loadToken, parseArgs } from './lib/config.mjs'
+import { ACCESS_FILE, HELP_TEXT, parseArgs } from './lib/config.mjs'
 import { SakerChatActions } from './lib/chat-actions.mjs'
+import { RemoteSecurity } from './lib/remote-security.mjs'
 import { SakerRuntimeClient } from './lib/runtime-client.mjs'
 import { SakerStateService } from './lib/state.mjs'
 import { QuickTunnel } from './lib/tunnel.mjs'
-import { createWebServer, generateTerminalQr } from './lib/web-server.mjs'
+import { createWebServer } from './lib/web-server.mjs'
 
 const log = (message) => console.log(message)
 
@@ -50,9 +51,21 @@ async function main() {
     return
   }
 
-  const token = loadToken({ rotate: options.rotateToken })
+  const security = new RemoteSecurity({ log })
+  await security.whenReady()
+  if (options.allowedEmail) {
+    try {
+      await security.updateSettings({ authorizedEmail: options.allowedEmail })
+      log('E-mail autorizado do túnel protegido atualizado.')
+    } catch (error) {
+      console.error(`Erro: ${error instanceof Error ? error.message : String(error)}`)
+      process.exitCode = 1
+      return
+    }
+  }
   if (options.rotateToken) {
-    log('Novo código de acesso gerado. Links antigos não funcionam mais.')
+    await security.emergencyLock()
+    log('Dispositivos e sessões revogados. Um novo pareamento será necessário.')
   }
 
   const runtime = new SakerRuntimeClient({ log })
@@ -60,61 +73,44 @@ async function main() {
   const chatActions = new SakerChatActions(stateService, runtime)
   let tunnel = null
   let closing = false
-  let printedTerminalQrFor = null
 
   const web = createWebServer({
     stateService,
     chatActions,
-    token,
+    security,
     options,
     getTunnel: () => tunnel,
     log,
     startedAt: Date.now()
   })
 
-  const localBase = () => {
-    const host = options.host === '0.0.0.0' || options.host === '::' ? '127.0.0.1' : options.host
-    return `http://${host}:${web.port}`
-  }
-  const panelUrl = () => `${localBase()}/painel#t=${token}`
+  const localBase = () => `http://127.0.0.1:${web.port}`
+  const panelUrl = () => `${localBase()}/painel`
 
   const writeAccessFile = (sakerStatus) => {
     const tunnelStatus = tunnel
       ? tunnel.status
       : { enabled: false, state: 'disabled', url: null, error: null }
-    const publicUrl = tunnelStatus.state === 'running' ? tunnelStatus.url : null
-    const withToken = (base) => `${base}/#t=${token}`
-    const localLink = withToken(localBase())
-    const lanLinks = options.lan
-      ? getLanAddresses().map((address) => withToken(`http://${address}:${web.port}`))
-      : []
-    const tunnelLine = publicUrl
-      ? withToken(publicUrl)
-      : tunnelStatus.state === 'disabled'
-        ? 'Túnel desativado (--sem-tunel). Use o link Wi-Fi com --lan, ou o painel no PC.'
-        : tunnelStatus.state === 'error'
-          ? `Túnel indisponível: ${tunnelStatus.error ?? 'erro desconhecido'}`
-          : 'Aguardando o túnel HTTPS iniciar...'
+    const tunnelLine =
+      tunnelStatus.state === 'running'
+        ? 'Túnel HTTPS protegido ativo. Escaneie o QR code no painel local e aprove o dispositivo no PC.'
+        : tunnelStatus.state === 'disabled'
+          ? 'Túnel desativado (--sem-tunel). Use apenas o painel local neste PC.'
+          : tunnelStatus.state === 'error'
+            ? `Túnel indisponível: ${tunnelStatus.error ?? 'erro desconhecido'}`
+            : 'Aguardando o túnel HTTPS protegido iniciar...'
     const lines = [
       'Saker Pocket — acesso atual',
       `Atualizado em: ${formatTimestamp()}`,
       '',
-      'Link para abrir no celular:',
-      tunnelLine,
-      '',
-      ...(lanLinks.length > 0
-        ? ['Na mesma rede Wi-Fi:', ...lanLinks.map((link) => `  ${link}`), '']
-        : []),
-      'Painel com QR code neste PC:',
+      'Painel local com QR code neste PC:',
       panelUrl(),
       '',
-      'Neste PC:',
-      localLink,
+      tunnelLine,
       `Saker: ${sakerStatus}`,
       '',
       'Deixe a janela do Saker Pocket aberta enquanto usa o celular.',
-      'O link do túnel muda cada vez que o Saker Pocket é iniciado.',
-      'Este link é secreto: quem tiver acesso a ele pode ler e enviar mensagens nos seus chats.'
+      'Novos dispositivos precisam de aprovação no painel do PC. O QR code é temporário.'
     ]
     try {
       writeFileSync(ACCESS_FILE, `${lines.join('\n')}\n`)
@@ -134,15 +130,13 @@ async function main() {
     console.log('  Saker Pocket')
     console.log('  Seus projetos e chats do Saker no celular.')
     console.log('')
-    console.log(`  Painel com QR code:  ${panelUrl()}`)
-    console.log(`  Saker:               ${sakerStatus}`)
-    if (!options.lan && (options.host === '127.0.0.1' || options.host === 'localhost')) {
-      console.log('  Wi-Fi (mesma rede):  desativado (use --lan se quiser liberar na rede local)')
-    }
+    console.log(`  Painel local com QR code:  ${panelUrl()}`)
+    console.log(`  Saker:                     ${sakerStatus}`)
+    console.log('  Rede local (Wi-Fi):        desativada (somente 127.0.0.1)')
     if (options.tunnel) {
-      console.log('  Túnel HTTPS:         iniciando (o link do celular aparece em instantes)')
+      console.log('  Túnel HTTPS protegido:     iniciando')
     } else {
-      console.log('  Túnel HTTPS:         desativado (--sem-tunel)')
+      console.log('  Túnel HTTPS protegido:     desativado (--sem-tunel)')
     }
     console.log('')
     console.log('  Deixe esta janela aberta. Para encerrar, pressione Ctrl+C.')
@@ -153,21 +147,10 @@ async function main() {
     if (closing) {
       return
     }
-    if (status.state === 'running' && status.url) {
-      const phoneUrl = `${status.url}/#t=${token}`
+    void web.syncTunnelOrigin()
+    if (status.state === 'running') {
       writeAccessFile('consulte o painel')
-      if (printedTerminalQrFor !== status.url) {
-        printedTerminalQrFor = status.url
-        console.log('')
-        console.log('  Túnel ativo! Link para abrir no celular:')
-        console.log(`  ${phoneUrl}`)
-        console.log('')
-        void generateTerminalQr(phoneUrl).then((qr) => {
-          if (qr && !closing) {
-            console.log(qr)
-          }
-        })
-      }
+      console.log('  Túnel HTTPS protegido ativo. Escaneie o QR code no painel local neste PC.')
     } else if (status.state === 'error') {
       writeAccessFile('consulte o painel')
       console.log(`  Túnel HTTPS indisponível: ${status.error ?? 'erro desconhecido'}`)
@@ -189,7 +172,8 @@ async function main() {
     tunnel = new QuickTunnel({
       port: web.port,
       log,
-      explicitPath: options.cloudflared
+      explicitPath: options.cloudflared,
+      getAllowedEmail: () => security.getPublicSummary().authorizedEmail
     })
     tunnel.onChange(onTunnelChange)
   }

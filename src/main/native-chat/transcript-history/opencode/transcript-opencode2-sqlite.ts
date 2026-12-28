@@ -7,6 +7,7 @@ import { extractString } from '../../../../shared/text/trimmed-string'
 import { parseJsonObject } from '../../../ai-vault/parsing/session-json-object'
 import {
   opencodeMessages,
+  type OpenCodePartRow,
   OPENCODE_TRANSCRIPT_MAX_ROW_BYTES
 } from './transcript-opencode-part-blocks'
 import type { NativeChatBlock } from '../../../../shared/native-chat/native-chat-types'
@@ -16,8 +17,18 @@ import type {
   OpenCodeTranscriptItem
 } from './transcript-opencode-sqlite-query'
 
+import { readStoredParts, countTranscriptRow } from './transcript-opencode-row-budget'
+
 const MAX_PAGE_BYTES = 16 * 1024 * 1024
-const MAX_SCAN_ROWS = 10_000
+
+function hasSessionParts(db: SyncDatabase): boolean {
+  return (
+    tableExists(db, 'session_part') &&
+    ['message_id', 'session_id', 'ordinal', 'data', 'time_updated'].every((column) =>
+      columnExists(db, 'session_part', column)
+    )
+  )
+}
 
 export function hasOpenCode2Session(db: SyncDatabase, sessionId: string): boolean {
   return (
@@ -53,18 +64,30 @@ export function readOpenCode2TranscriptSignal(
   const source = columnExists(db, 'session_v2', 'directory')
     ? asRecord(db.prepare('SELECT directory FROM session_v2 WHERE id = ?').get(sessionId))
     : null
+  const parts = hasSessionParts(db)
+    ? asRecord(
+        db
+          .prepare(`SELECT COUNT(*) AS count, COALESCE(MAX(time_updated), 0) AS updated
+        FROM session_part WHERE session_id = ?`)
+          .get(sessionId)
+      )
+    : null
   return {
     cwd: extractString(source?.directory),
     messageCount: row.count,
-    partCount: 0,
+    partCount: typeof parts?.count === 'number' ? parts.count : 0,
     maxMessageRowId: row.latest,
-    maxPartTimeUpdated: row.updated
+    maxPartTimeUpdated: Math.max(
+      row.updated,
+      typeof parts?.updated === 'number' ? parts.updated : 0
+    )
   }
 }
 
 function messageItems(
   value: unknown,
-  record: Record<string, unknown> | null
+  record: Record<string, unknown> | null,
+  storedParts: (string | null)[]
 ): OpenCodeTranscriptItem[] {
   const row = asRecord(value)
   if (
@@ -124,7 +147,13 @@ function messageItems(
       }
     }
   }
-  const parts = content.flatMap((value) => {
+  const parts = [
+    ...content,
+    ...storedParts.map((data) => (data === null ? null : (parseJsonObject(data) ?? undefined)))
+  ].flatMap<OpenCodePartRow>((value) => {
+    if (value === null) {
+      return [{ message_id: messageId, time_updated: updatedAt, data: null }]
+    }
     const item = asRecord(value)
     if (!item) {
       return []
@@ -174,7 +203,11 @@ function messageItems(
     parts,
     blocks
   )
-  const fingerprint = `${updatedAt}:${createHash('sha256').update(row.data).digest('hex')}`
+  const hash = createHash('sha256').update(row.data)
+  for (const data of storedParts) {
+    hash.update(data ?? 'omitted')
+  }
+  const fingerprint = `${updatedAt}:${hash.digest('hex')}`
   return messages.toReversed().map((message) => ({
     rowid: messageCursor,
     fingerprint,
@@ -194,14 +227,18 @@ export function readOpenCode2TranscriptPage(
     return null
   }
   const limit = openCodeTranscriptPageLimit(args.limit)
+  const partStatement = hasSessionParts(db)
+    ? db.prepare(`SELECT CASE WHEN length(CAST(data AS BLOB)) <= ${OPENCODE_TRANSCRIPT_MAX_ROW_BYTES}
+        THEN data ELSE NULL END AS data FROM session_part
+        WHERE session_id = ? AND message_id = ? ORDER BY ordinal`)
+    : null
   const statement = db.prepare(`SELECT seq AS cursor, id, type, time_created, time_updated,
     CASE WHEN length(CAST(data AS BLOB)) <= ${OPENCODE_TRANSCRIPT_MAX_ROW_BYTES} THEN data ELSE NULL END AS data
     FROM session_message WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`)
   const items: OpenCodeTranscriptItem[] = []
   const forkTip: { id: string; role: string; terminal: boolean }[] = []
   let cursor = args.beforeMessageRowId ?? Number.MAX_SAFE_INTEGER
-  let scannedRows = 0
-  let bytes = 0
+  const budget = { bytes: 0, rows: 0 }
   let pageBytes = 0
   let hasMore = false
   while (items.length < limit) {
@@ -215,13 +252,7 @@ export function readOpenCode2TranscriptPage(
       if (typeof row?.cursor !== 'number') {
         throw new Error('OpenCode transcript cursor is invalid')
       }
-      bytes += Object.values(row).reduce<number>(
-        (size, value) => size + (typeof value === 'string' ? Buffer.byteLength(value) : 0),
-        0
-      )
-      if (++scannedRows > MAX_SCAN_ROWS || bytes > MAX_PAGE_BYTES) {
-        throw new Error('OpenCode transcript page exceeds its read limit')
-      }
+      countTranscriptRow(budget, row)
       const record = typeof row.data === 'string' ? parseJsonObject(row.data) : null
       forkTip.push({
         id: `opencode:${String(row.id)}`,
@@ -230,7 +261,18 @@ export function readOpenCode2TranscriptPage(
           row.type === 'idle' &&
           ['succeeded', 'interrupted', 'failed'].includes(String(record?.outcome))
       })
-      const mapped = messageItems(value, record)
+      const storedParts: (string | null)[] = []
+      if (
+        partStatement &&
+        row.type === 'assistant' &&
+        typeof row.id === 'string' &&
+        record &&
+        !(Array.isArray(record.content) && record.content.length) &&
+        !record.text
+      ) {
+        storedParts.push(...readStoredParts(partStatement, budget, args.sessionId, row.id))
+      }
+      const mapped = messageItems(value, record, storedParts)
       cursor = row.cursor
       for (const item of mapped) {
         pageBytes += Buffer.byteLength(JSON.stringify(item))
@@ -254,7 +296,7 @@ export function readOpenCode2TranscriptPage(
   return {
     items: items.toReversed(),
     hasMore,
-    beforeMessageRowId: scannedRows ? cursor : null,
+    beforeMessageRowId: budget.rows ? cursor : null,
     forkTip: forkTip.toReversed()
   }
 }
