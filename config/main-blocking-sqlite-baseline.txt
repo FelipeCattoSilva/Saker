@@ -138,7 +138,7 @@
 4 src/main/native-chat/agent-session-journal/writing/mail-withdrawal-receipts.ts
 10 src/main/native-chat/transcript-history/opencode/transcript-opencode-sqlite-query.ts
 14 src/main/native-chat/transcript-history/opencode/transcript-opencode2-fork-coverage.ts
-10 src/main/native-chat/transcript-history/opencode/transcript-opencode2-sqlite.ts
+9 src/main/native-chat/transcript-history/opencode/transcript-opencode2-sqlite.ts
 10 src/main/opencode-usage/opencode-usage-row-queries.ts
 1 src/main/opencode-usage/scanner.ts
 12 src/main/persistence/moving-wsl-projects/desktop-state/wsl-move-orchestration-history-rewrite.ts

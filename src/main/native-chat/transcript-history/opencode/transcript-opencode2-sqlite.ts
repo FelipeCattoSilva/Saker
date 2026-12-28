@@ -48,39 +48,36 @@ export function readOpenCode2TranscriptSignal(
   if (!hasOpenCode2Session(db, sessionId)) {
     return null
   }
+  const directory = columnExists(db, 'session_v2', 'directory')
+    ? '(SELECT directory FROM session_v2 WHERE id = (SELECT id FROM target))'
+    : 'NULL'
+  const parts = hasSessionParts(db)
+    ? 'SELECT COUNT(*) AS partCount, COALESCE(MAX(time_updated), 0) AS partUpdated FROM session_part WHERE session_id = (SELECT id FROM target)'
+    : 'SELECT 0 AS partCount, 0 AS partUpdated'
   const row = asRecord(
     db
-      .prepare(`SELECT COUNT(*) AS count, COALESCE(MAX(seq), 0) AS latest,
-    COALESCE(MAX(time_updated), 0) AS updated FROM session_message WHERE session_id = ?`)
+      .prepare(`WITH target(id) AS (VALUES (?))
+      SELECT ${directory} AS directory, messages.count, messages.latest,
+      parts.partCount, MAX(messages.updated, parts.partUpdated) AS updated
+      FROM (SELECT COUNT(*) AS count, COALESCE(MAX(seq), 0) AS latest,
+        COALESCE(MAX(time_updated), 0) AS updated FROM session_message WHERE session_id = (SELECT id FROM target)) AS messages
+      CROSS JOIN (${parts}) AS parts`)
       .get(sessionId)
   )
   if (
     typeof row?.count !== 'number' ||
+    typeof row.partCount !== 'number' ||
     typeof row.latest !== 'number' ||
     typeof row.updated !== 'number'
   ) {
     throw new Error('OpenCode transcript signal is invalid')
   }
-  const source = columnExists(db, 'session_v2', 'directory')
-    ? asRecord(db.prepare('SELECT directory FROM session_v2 WHERE id = ?').get(sessionId))
-    : null
-  const parts = hasSessionParts(db)
-    ? asRecord(
-        db
-          .prepare(`SELECT COUNT(*) AS count, COALESCE(MAX(time_updated), 0) AS updated
-        FROM session_part WHERE session_id = ?`)
-          .get(sessionId)
-      )
-    : null
   return {
-    cwd: extractString(source?.directory),
+    cwd: extractString(row.directory),
     messageCount: row.count,
-    partCount: typeof parts?.count === 'number' ? parts.count : 0,
+    partCount: row.partCount,
     maxMessageRowId: row.latest,
-    maxPartTimeUpdated: Math.max(
-      row.updated,
-      typeof parts?.updated === 'number' ? parts.updated : 0
-    )
+    maxPartTimeUpdated: row.updated
   }
 }
 
